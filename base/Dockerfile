@@ -82,7 +82,7 @@ RUN ldconfig
 # cache and builder layers small.
 RUN git init open5gs && cd open5gs && \
     git remote add origin https://github.com/ashokhs77/open5gs && \
-    git fetch --depth 1 origin 8d62413989486a8d13a2d5e04d5909b238340f5f && \
+    git fetch --depth 1 origin 13e39298a170087033a3a5f12539eb58dd27301a && \
     git checkout FETCH_HEAD && \
     git submodule update --init --recursive --depth 1 && \
     if [ "$LICENSE" = "OFF" ]; then \
@@ -92,7 +92,7 @@ RUN git init open5gs && cd open5gs && \
     else \
         echo "MME License Enabled"; \
     fi && \
-    meson build --prefix=`pwd`/install && \
+    meson build --prefix=`pwd`/install --buildtype=debugoptimized && \
     ninja -C build && cd build && ninja install && \
     mkdir -p /open5gs/install/include && \
     gcc -o /open5gs/install/bin/license_check_helper /open5gs/src/license_check_helper.c \

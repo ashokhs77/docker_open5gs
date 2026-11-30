@@ -22,6 +22,14 @@
 
 set +e
 
+# Rows of conf_cdr.csv for bridge $2 whose StartTime (field 6, "YYYY-MM-DD
+# HH:MM:SS") is >= $3. The CDR writer drops rows older than 7 days on every
+# write, so comparing row counts before/after a call is unreliable: adding one
+# row can remove many old ones. Compare by StartTime instead.
+conf_cdr_rows_since() {
+    docker exec "$1" awk -F',' -v room="$2" -v mark="$3"         'NR > 1 && $8 == room && $6 >= mark' /cdr-logs/conf_cdr.csv 2>/dev/null
+}
+
 CDR_LOG_PATH="${CDR_LOG_PATH:-/var/log/kamailio/cdr.log}"
 
 run_cdr_5g_tests() {
@@ -281,22 +289,23 @@ run_cdr_5g_tests() {
         elif ! check_port "$PCSCF_IP" "${PCSCF_PORT:-5060}"; then
             skip "Conference CDR via P-CSCF dial" "P-CSCF not reachable"
         else
-            local before after
-            before=$(docker exec pcscf sh -c "test -f /cdr-logs/conf_cdr.csv && grep -c ',${conf_room},' /cdr-logs/conf_cdr.csv || echo 0" 2>/dev/null | tr -dc '0-9'); before=${before:-0}
+            # Mark taken on the P-CSCF clock (same clock that stamps the CDR), 5 s early.
+            local mark after
+            mark=$(docker exec pcscf date -d '-5 seconds' '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
             local tmp="/tmp/pcscf_conf_cdr_5g.xml"
             sed "s/IMS_DOMAIN/$IMS_DOMAIN/g" /opt/test/scenarios/fs_pcscf_conf_audio.xml > "$tmp"
             sipp "${PCSCF_IP}:${PCSCF_PORT:-5060}" -sf "$tmp" -s "$conf_room" \
                 -i "$LOCAL_IP" -p 7250 -d 4000 -m 1 -l 1 -timeout 40 -timeout_error \
                 >/tmp/sipp_cdr5g_conf.log 2>&1
             sleep 3
-            after=$(docker exec pcscf sh -c "grep -c ',${conf_room},' /cdr-logs/conf_cdr.csv 2>/dev/null || echo 0" 2>/dev/null | tr -dc '0-9'); after=${after:-0}
             local new_row
-            new_row=$(docker exec pcscf sh -c "grep ',${conf_room},' /cdr-logs/conf_cdr.csv 2>/dev/null | head -1" 2>/dev/null)
+            new_row=$(conf_cdr_rows_since pcscf "$conf_room" "$mark")
+            after=$(printf '%s' "$new_row" | grep -c .)
             rm -f "$tmp" /tmp/sipp_cdr5g_conf.log 2>/dev/null
-            if [ "${after:-0}" -gt "${before:-0}" ] 2>/dev/null; then
-                pass "Dial to conference ${conf_room} via P-CSCF produced a conf_cdr.csv row (${before}->${after}); newest: ${new_row}"
+            if [ -n "$mark" ] && [ "${after:-0}" -gt 0 ] 2>/dev/null; then
+                pass "Dial to conference ${conf_room} via P-CSCF produced ${after} conf_cdr.csv row(s) since ${mark}; newest: $(printf '%s' "$new_row" | head -1)"
             else
-                fail "P-CSCF conference dial produced NO conf_cdr.csv row for bridge ${conf_room}" "before=${before}, after=${after} — investigate P-CSCF CONF_CDR routes / WITH_SIPP_TEST"
+                fail "P-CSCF conference dial produced NO conf_cdr.csv row for bridge ${conf_room}" "no row with StartTime >= '${mark:-<pcscf date failed>}' — investigate P-CSCF CONF_CDR routes / WITH_SIPP_TEST"
             fi
         fi
     fi

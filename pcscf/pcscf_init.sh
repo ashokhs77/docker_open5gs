@@ -71,6 +71,12 @@ if [[ ${DEPLOY_MODE} == 5G ]];
 then
     sed -i 's|#!define WITH_RX\b|##!define WITH_RX|g' /etc/kamailio_pcscf/pcscf.cfg
 	sed -i 's|##!define WITH_N5\b|#!define WITH_N5|g' /etc/kamailio_pcscf/pcscf.cfg
+	# N5_MEDIA_QOS=0 (.env): skip call media authorization, so no dedicated voice
+	# QoS flow is ever requested (gNB QoS-flow-add workaround).
+	if [[ "${N5_MEDIA_QOS:-1}" == 0 ]]; then
+		sed -i 's|^#!define WITH_N5\b.*|&\n#!define N5_NO_MEDIA_QOS|' /etc/kamailio_pcscf/pcscf.cfg
+		echo "P-CSCF: N5_MEDIA_QOS=0 - calls use the IMS default QoS flow, no dedicated voice QoS flow"
+	fi
 fi
 
 

@@ -379,25 +379,26 @@ def _fix_auc_mapping(mysql_ip: str, subscribers: List[Dict[str, str]], ims_domai
 
     sql = ";\n".join(statements) + ";"
 
+    # Send SQL on stdin: large load batches exceed Linux per-argument limits.
     mysql_attempts = [
         (
             "docker exec mysql (no password)",
-            ["docker", "exec", "mysql", "mysql", "-u", "root", "ims_hss_db", "-N", "-e", sql],
+            ["docker", "exec", "-i", "mysql", "mysql", "-u", "root", "ims_hss_db", "-N"],
             15,
         ),
         (
             "docker exec mysql (configured password)",
-            ["docker", "exec", "mysql", "mysql", "-u", "root", "-pMySQL_PaSsW0rD", "ims_hss_db", "-N", "-e", sql],
+            ["docker", "exec", "-i", "mysql", "mysql", "-u", "root", "-pMySQL_PaSsW0rD", "ims_hss_db", "-N"],
             15,
         ),
         (
             "direct MySQL (no password)",
-            ["mysql", "-h", mysql_ip, "-u", "root", "ims_hss_db", "-N", "-e", sql],
+            ["mysql", "-h", mysql_ip, "-u", "root", "ims_hss_db", "-N"],
             10,
         ),
         (
             "direct MySQL (configured password)",
-            ["mysql", "-h", mysql_ip, "-u", "root", "-pMySQL_PaSsW0rD", "ims_hss_db", "-N", "-e", sql],
+            ["mysql", "-h", mysql_ip, "-u", "root", "-pMySQL_PaSsW0rD", "ims_hss_db", "-N"],
             10,
         ),
     ]
@@ -406,6 +407,7 @@ def _fix_auc_mapping(mysql_ip: str, subscribers: List[Dict[str, str]], ims_domai
         try:
             result = subprocess.run(
                 cmd,
+                input=sql,
                 capture_output=True,
                 text=True,
                 timeout=timeout_secs,

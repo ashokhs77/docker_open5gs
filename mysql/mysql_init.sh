@@ -26,7 +26,15 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-sed -i "s/127.0.0.1/0.0.0.0/g" /etc/mysql/mysql.conf.d/mysqld.cnf
+# Start-up runs MySQL twice: a temporary instance to set up the root user,
+# then the final mysqld_safe below. Other containers (S-CSCF, I-CSCF, P-CSCF,
+# PyHSS, SMSC) wait with "mysqladmin ping -h MYSQL_IP". If the temporary
+# instance listened on the network, their ping could succeed just before it
+# is stopped, and Kamailio would then fail to connect during the restart gap
+# ("Can't connect to MySQL server ... (111)", S-CSCF exits). So the temporary
+# instance listens on localhost only; the network bind is set just before
+# the final start.
+sed -i -E "s/^([[:space:]]*(mysqlx-)?bind-address)[[:space:]]*=.*/\1 = 127.0.0.1/" /etc/mysql/mysql.conf.d/mysqld.cnf
 sed -i "s/# max_connections        = 151/max_connections        = 500/g" /etc/mysql/mysql.conf.d/mysqld.cnf
 cat > /etc/mysql/mysql.conf.d/99-open5gs-capacity.cnf <<EOF
 [mysqld]
@@ -63,7 +71,14 @@ then
 	mysql -u root -e "FLUSH PRIVILEGES;"
 fi
 
-pkill -9 mysqld
-sleep 5
+# Stop the temporary instance cleanly (no SIGKILL: avoids InnoDB crash
+# recovery on the next start), then open the network bind and start for real.
+mysqladmin -u root shutdown 2>/dev/null || /etc/init.d/mysql stop
+for i in $(seq 1 30); do
+	pgrep -x mysqld >/dev/null || break
+	sleep 1
+done
+pkill -9 mysqld 2>/dev/null
+sed -i -E "s/^([[:space:]]*(mysqlx-)?bind-address)[[:space:]]*=.*/\1 = 0.0.0.0/" /etc/mysql/mysql.conf.d/mysqld.cnf
 exec mysqld_safe $@
 

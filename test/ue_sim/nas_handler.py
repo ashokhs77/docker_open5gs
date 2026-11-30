@@ -56,8 +56,8 @@ class EPSMobilityMessageType(IntEnum):
     DETACH_ACCEPT = 0x46
     TAU_REQUEST = 0x48
     TAU_ACCEPT = 0x49
-    TAU_REJECT = 0x4A
-    TAU_COMPLETE = 0x4B
+    TAU_COMPLETE = 0x4A
+    TAU_REJECT = 0x4B
     AUTHENTICATION_REQUEST = 0x52
     AUTHENTICATION_RESPONSE = 0x53
     AUTHENTICATION_REJECT = 0x54
@@ -564,12 +564,13 @@ class NASHandler:
         plain_msg = bytes(inner)
 
         if self._security_active and self._knas_int is not None:
-            # Security Mode Complete uses "integrity protected with new context"
-            # header type (0x03 for EEA0, 0x04 if ciphered)
-            if self._selected_eea == 0:  # EEA0 = null cipher
-                sec_type = NASSecurityHeaderType.INTEGRITY_PROTECTED_NEW_CONTEXT
-            else:
-                sec_type = NASSecurityHeaderType.INTEGRITY_PROTECTED_CIPHERED
+            # TS 24.301 5.4.3.3 / 9.3.1: Security Mode Complete is sent
+            # "integrity protected and ciphered with new EPS security
+            # context" (header type 4), also when EEA0 is selected (EEA0
+            # ciphering is the identity). Header type 3 used to be sent for
+            # EEA0; current open5gs MME discards that as not ciphered
+            # (TS 24.301 4.4.5) and the attach stops after Security Mode.
+            sec_type = NASSecurityHeaderType.INTEGRITY_PROTECTED_CIPHERED
             return self._apply_nas_security(plain_msg, sec_type)
 
         return plain_msg
@@ -770,7 +771,8 @@ class NASHandler:
         guti_ie = self._encode_guti_identity(guti_bytes)
         inner.extend(guti_ie)
 
-        # UE network capability (mandatory per TS 24.301 Table 8.2.29.1)
+        # Optional UE network capability uses TLV encoding in TAU.
+        inner.append(0x58)  # TAU UE network capability IEI
         ue_cap = self._encode_ue_network_capability()
         inner.extend(ue_cap)
 
@@ -779,7 +781,6 @@ class NASHandler:
         tai_plmn = plmn if plmn is not None else Config.plmn_bytes()
         inner.append(0x52)  # IEI
         tai_value = tai_plmn + tac.to_bytes(2, 'big')
-        inner.append(len(tai_value))
         inner.extend(tai_value)
 
         plain_msg = bytes(inner)
@@ -787,7 +788,7 @@ class NASHandler:
         if self._security_active and self._knas_int is not None:
             return self._apply_nas_security(
                 plain_msg,
-                NASSecurityHeaderType.INTEGRITY_PROTECTED_CIPHERED
+                NASSecurityHeaderType.INTEGRITY_CIPHERED
             )
         return plain_msg
 
@@ -805,7 +806,7 @@ class NASHandler:
         if self._security_active and self._knas_int is not None:
             return self._apply_nas_security(
                 plain_msg,
-                NASSecurityHeaderType.INTEGRITY_PROTECTED_CIPHERED
+                NASSecurityHeaderType.INTEGRITY_CIPHERED
             )
         return plain_msg
 

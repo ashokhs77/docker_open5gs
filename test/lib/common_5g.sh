@@ -158,6 +158,36 @@ ue_dataplane_ping() {
     docker exec "$UE_SIM_RAN_CONTAINER" sh -c "ping -I uesimtun0 -c $count -W 2 $target 2>&1 | grep -oE '[0-9]+% packet loss' | tail -1" 2>/dev/null
 }
 
+# Make sure the functional UERANSIM gNB/UE (nr-gnb / nr-ue) has a working user plane.
+# UERANSIM's gNB never re-opens its SCTP association after an AMF restart (the HA and
+# stress features restart the AMF), so the UE keeps a stale uesimtun0 and every later
+# ping/registration through it fails. If a ping through uesimtun0 fails, restart nr-gnb,
+# wait for NG Setup, restart nr-ue and wait for a fresh tunnel. Best-effort; silent
+# no-op when UERANSIM is not deployed. Echoes one status line; rc 0 if the path works.
+ensure_functional_ue_5g() {
+    { container_is_running nr-gnb && container_is_running "$UE_SIM_RAN_CONTAINER"; } || { echo "UERANSIM not deployed"; return 0; }
+    local tgt loss w
+    tgt=$(fiveg_upf_tun_ip | head -1 | tr -d '\r'); tgt="${tgt:-10.45.0.1}"
+    loss=$(ue_dataplane_ping "$tgt" 2)
+    if [ "$loss" = "0% packet loss" ]; then echo "UERANSIM user plane OK (ping ${tgt})"; return 0; fi
+    docker restart nr-gnb >/dev/null 2>&1
+    for w in $(seq 1 15); do
+        sleep 1
+        docker logs --since 20s nr-gnb 2>&1 | grep -q "NG Setup procedure is successful" && break
+    done
+    docker restart "$UE_SIM_RAN_CONTAINER" >/dev/null 2>&1
+    for w in $(seq 1 20); do
+        sleep 1
+        [ -n "$(fiveg_ue_tunnel_addr)" ] && break
+    done
+    sleep 1
+    loss=$(ue_dataplane_ping "$tgt" 3)
+    if [ "$loss" = "0% packet loss" ]; then
+        echo "UERANSIM user plane was down (stale gNB association); restarted nr-gnb + nr-ue, ping ${tgt} OK"; return 0
+    fi
+    echo "UERANSIM user plane still down after restarting nr-gnb + nr-ue (ping ${tgt}: ${loss:-no tunnel})"; return 1
+}
+
 fiveg_upf_tun_ip() {
     container_is_running "upf" || return 1
     docker exec upf sh -c 'for i in ogstun ogstun2; do ip -4 addr show "$i" 2>/dev/null | awk "/inet /{print \$2}" | cut -d/ -f1; done | head -1' 2>/dev/null

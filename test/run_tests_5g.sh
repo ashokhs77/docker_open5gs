@@ -18,6 +18,7 @@ normalize_shell_scripts
 source /opt/test/lib/common_5g.sh
 source /opt/test/lib/sipp_helpers.sh
 source /opt/test/lib/ueransim_load_5g.sh
+source /opt/test/lib/robustness_5g.sh
 
 # Source all 5G feature scripts
 source /opt/test/features/5g/01_5gc_health.sh
@@ -53,6 +54,17 @@ source /opt/test/features/5g/26_oam_fcaps_5g.sh
 source /opt/test/features/5g/27_charging_5g.sh
 source /opt/test/features/5g/28_li_presence_5g.sh
 source /opt/test/features/5g/29_interface_evidence_5g.sh
+source /opt/test/features/5g/31_bearer_cycle_5g.sh
+source /opt/test/features/5g/32_gpdu_junk_5g.sh
+source /opt/test/features/5g/33_stale_sm_context_5g.sh
+source /opt/test/features/5g/34_ran_error_indication_5g.sh
+source /opt/test/features/5g/35_eupf_5g.sh
+source /opt/test/features/5g/36_n5_call_waiting_5g.sh
+source /opt/test/features/5g/37_sip_race_5g.sh
+source /opt/test/features/5g/38_pfcp_peer_loss_5g.sh
+source /opt/test/features/5g/39_ng_reset_5g.sh
+source /opt/test/features/5g/40_nas_negative_5g.sh
+source /opt/test/features/5g/41_video_upgrade_5g.sh
 
 # Parse arguments
 FEATURE=""
@@ -133,6 +145,23 @@ TRL8_FEATURE_MAP=(
     "charging_5g:run_charging_5g_tests:Charging (5G)"
     "li_presence_5g:run_li_presence_5g_tests:LI Readiness (5G)"
     "interface_evidence_5g:run_interface_evidence_5g_tests:Interface Evidence (5G)"
+    # Robustness/negative features (--bundle robustness; also part of --bundle all).
+    "bearer_cycle_5g:run_bearer_cycle_5g_tests:VoNR Bearer Cycle (5G core only)"
+    "gpdu_junk_5g:run_gpdu_junk_5g_tests:UPF ignores malformed G-PDUs (5G core only)"
+    # NEGATIVE; restarts the SMF container (every UE loses its sessions).
+    "stale_sm_context_5g:run_stale_sm_context_5g_tests:Stale SM context after SMF loss (5G, negative)"
+    # NEGATIVE; safe on a shared core.
+    "ran_error_indication_5g:run_ran_error_indication_5g_tests:gNB ErrorIndication handling (5G, negative)"
+    "nas_negative_5g:run_nas_negative_5g_tests:NAS and 5GSM negatives (5G)"
+    "ng_reset_5g:run_ng_reset_5g_tests:NG Reset and SCTP loss (5G, negative)"
+    "sip_race_5g:run_sip_race_5g_tests:SIP race conditions (5G IMS)"
+    "n5_call_waiting_5g:run_n5_call_waiting_5g_tests:N5 AppSession sharing with call waiting (5G)"
+    # Safe on a shared core (own simulated gNB/UE, one dedicated subscriber).
+    "video_upgrade_5g:run_video_upgrade_5g_tests:Video upgrade QoS signalling (5G core only)"
+    # NEGATIVE; pauses the internet-DNN UPF (single-UPF: every UE loses its user plane meanwhile).
+    "pfcp_peer_loss_5g:run_pfcp_peer_loss_5g_tests:PFCP peer loss (5G, negative)"
+    # eUPF data plane + throughput (sa-vonr-eupf-deploy.yaml). Skips cleanly without an eUPF.
+    "eupf_5g:run_eupf_5g_tests:eUPF Data Plane (5G)"
 )
 
 BUNDLE_TRL8_FEATURES=(
@@ -150,19 +179,37 @@ BUNDLE_TRL8_FEATURES=(
     "ha_resilience_5g"
 )
 
-# Everything: core 'full' + TRL8 add-on. Capacity features load_5g + stress_5g
+# Robustness / negative bundle: core-only simulators that replay field faults.
+# The disruptive ones run last: pfcp_peer_loss_5g pauses a UPF, stale_sm_context_5g
+# restarts the SMF.
+BUNDLE_ROBUSTNESS_FEATURES=(
+    "bearer_cycle_5g"
+    "gpdu_junk_5g"
+    "ran_error_indication_5g"
+    "nas_negative_5g"
+    "ng_reset_5g"
+    "sip_race_5g"
+    "n5_call_waiting_5g"
+    "video_upgrade_5g"
+    "pfcp_peer_loss_5g"
+    "stale_sm_context_5g"
+)
+
+# Everything: core 'full' + TRL8 add-on + robustness + eUPF. Capacity features load_5g + stress_5g
 # run near the end: their multi-UE PDU-session churn floods SMF/UPF logs, which
 # would otherwise scroll out evidence used by later log-grep conformance tests.
 # HA/resilience runs last because it intentionally restarts NFs and can disrupt
-# the live UERANSIM dataplane needed by earlier load/PDU checks.
+# the live UERANSIM dataplane needed by earlier load/PDU checks. The robustness
+# features and eUPF run before the capacity block; the disruptive ones (pfcp_peer_loss_5g
+# pauses a UPF, stale_sm_context_5g restarts the SMF) run after stress and before HA.
 BUNDLE_ALL_FEATURES=()
-for _baf in "${BUNDLE_FULL_FEATURES[@]}" "${BUNDLE_TRL8_FEATURES[@]}"; do
+for _baf in "${BUNDLE_FULL_FEATURES[@]}" "${BUNDLE_TRL8_FEATURES[@]}"             "${BUNDLE_ROBUSTNESS_FEATURES[@]}" "eupf_5g"; do
     case "$_baf" in
-        load_5g|stress_5g|ha_resilience_5g) ;;
+        load_5g|stress_5g|ha_resilience_5g|stale_sm_context_5g|pfcp_peer_loss_5g) ;;
         *) BUNDLE_ALL_FEATURES+=("$_baf") ;;
     esac
 done
-BUNDLE_ALL_FEATURES+=("load_5g" "stress_5g" "ha_resilience_5g")
+BUNDLE_ALL_FEATURES+=("load_5g" "stress_5g" "pfcp_peer_loss_5g" "stale_sm_context_5g" "ha_resilience_5g")
 
 show_list() {
     cat <<'EOF'
@@ -617,10 +664,116 @@ Feature: Interface Evidence (5G) (--feature interface_evidence_5g)
   TC-7:  SIP packet capture artifact
   TC-8:  [REAL-HW] External N2/NAS/SIP pcap attachment
 
+Feature: Stale SM context after SMF loss (--feature stale_sm_context_5g; NEGATIVE;
+         RESTARTS THE SMF - every UE loses its sessions)
+  TC-1:  Simulator self-test (decodes the field ErrorIndication)
+  TC-2:  UE registers and establishes its IMS PDU session (PSI 2)
+  TC-3:  SMF restart: SMF loses the SM context, AMF keeps it
+  TC-4:  Re-requested PSI gets a new PDU session, no ErrorIndication  [TS 24.501 5.4.5.2.3]
+  TC-5:  The new session is served by the SMF (voice QoS flow added)
+  TC-6:  AMF/SMF logs are consistent with the result
+
+Feature: gNB ErrorIndication handling (--feature ran_error_indication_5g; NEGATIVE)
+  TC-1:  Self-test: all ErrorIndication variants encode/decode
+  TC-2:  Non-UE-associated (no UE IDs)                       -> UE kept   [TS 38.413 8.7.4]
+  TC-3:  Valid UE IDs, radioNetwork/radio-connection-with-ue-lost
+  TC-4:  Valid UE IDs, transport/transport-resource-unavailable
+  TC-5:  Valid UE IDs, nas/normal-release
+  TC-6:  Valid UE IDs, protocol/semantic-error
+  TC-7:  Valid UE IDs, protocol/abstract-syntax-error-falsely-constructed-message
+  TC-8:  Valid UE IDs, misc/unspecified
+  TC-9:  Valid UE IDs, Cause IE omitted
+  TC-10: Unknown AMF-UE-NGAP-ID                              -> UE kept
+  TC-11: RAN-UE-NGAP-ID only
+  TC-12: UE's AMF-UE-NGAP-ID with a wrong RAN-UE-NGAP-ID
+  TC-13: UE's IDs sent from ANOTHER gNB                      -> UE kept
+  TC-14: AMF healthy afterwards (no restart, new NG Setup accepted)
+
+Feature: NAS and 5GSM negatives (--feature nas_negative_5g; NEGATIVE)
+  TC-1:  UE registered with an IMS PDU session
+  TC-2:  Unknown DNN rejected with a cause                  [TS 24.501 6.4.1.4]
+  TC-3:  Unsubscribed S-NSSAI rejected with a cause
+  TC-4:  Reserved PSI 0 not accepted                        [TS 24.007 11.2.3.1b]
+  TC-5:  Wrong NAS MAC discarded                            [TS 24.501 4.4.4.3]
+  TC-6:  Unprotected NAS after security discarded
+  TC-7:  Valid request afterwards accepted (context intact)
+  TC-8:  Replayed NAS message (same COUNT) discarded        [TS 33.501 6.4.3.1]
+  TC-9:  No NF crash or restart
+
+Feature: NG Reset and SCTP loss (--feature ng_reset_5g; NEGATIVE)
+  TC-1:  NGReset codec self-test
+  TC-2:  Three UEs registered with an IMS PDU session
+  TC-3:  Partial NG Reset (UE A) acknowledged               [TS 38.413 8.7.4]
+  TC-4:  UE B unaffected by the partial reset
+  TC-5:  UE A re-registers and gets IMS again
+  TC-6:  NG Reset (reset-all) acknowledged
+  TC-7:  UEs re-register and get IMS after reset-all
+  TC-8:  SCTP ABORT, new association: NG Setup accepted     [TS 38.413 8.7.1]
+  TC-9:  UE re-registers with IMS on the new association
+  TC-10: No NF crash or restart
+
+Feature: SIP race conditions (--feature sip_race_5g)
+  TC-1:  INVITE retransmission burst: one leg, no 5xx
+  TC-2:  CANCEL right after INVITE: no stuck dialog / channel
+  TC-3:  CANCEL after 200 OK: answered (200/481), dialog ends cleanly
+  TC-4:  Overlapping re-INVITEs (glare): dialog survives    [RFC 3261 14.1/14.2]
+  TC-5:  ACK withheld 8 s (late 2xx, Rev54 [LATE_2XX]): call completes
+  TC-6:  P-CSCF / FreeSWITCH healthy, no dialog or channel leak
+
+Feature: N5 AppSession sharing with call waiting (--feature n5_call_waiting_5g)
+  TC-1:  UE registered, IMS PDU session, GTP-U user plane up
+  TC-2:  IMS registration (AKA) over the PDU session
+  TC-3:  Call 1: P-CSCF N5 adds a voice QoS flow
+  TC-4:  Call 2 (call waiting): P-CSCF reuses the UE's AppSession
+  TC-5:  End call 1: AppSession kept, voice QoS flow NOT released (Rev54)
+  TC-6:  End call 2: AppSession terminated, voice QoS flow released
+  TC-7:  No NF crash or restart
+
+Feature: Video upgrade QoS signalling (--feature video_upgrade_5g; core only)
+  TC-1:  Simulator self-test (rule/filter parsing, spec checks)
+  TC-2:  UE registered, IMS PDU session
+  TC-3:  Audio call: voice QoS flow created with packet filters  [TS 24.501 9.11.4.13]
+  TC-4:  Upgrade to video (audio unchanged): only the video flow is new [TS 23.502 4.3.3.2]
+  TC-5:  Call end: voice and video QoS flows released
+  TC-6:  Second audio call: filter IDs unique, never the default rule's
+  TC-7:  Upgrade, audio on new ports: audio rule REPLACED, RAN gets video only
+  TC-8:  Call end after the upgrade: both QoS flows released
+  TC-9:  Repeated audio -> video -> end cycles stay spec-valid
+  TC-10: SMF log has no QoS errors
+  TC-11: No NF crash or restart
+
+Feature: PFCP peer loss (--feature pfcp_peer_loss_5g; NEGATIVE; pauses the internet UPF)
+  TC-1:  UE registered with an internet PDU session
+  TC-2:  SMF detects the PFCP peer loss (heartbeat)         [TS 29.244 6.2.6]
+  TC-3:  New internet session while the peer is down: clean reject, no fallback
+  TC-4:  ims session on the other UPF still works (eUPF only)
+  TC-5:  SMF re-associates after the peer is back
+  TC-6:  New internet session accepted after recovery
+  TC-7:  No NF crash or restart
+
+Feature: eUPF Data Plane (5G) (--feature eupf_5g; needs sa-vonr-eupf-deploy.yaml,
+         throughput TCs need EUPF_TEST_GNB_N3_IP = a free IP on the eUPF N3 LAN)
+  TC-1:  eUPF container running, no restart loop
+  TC-2:  SMF has PFCP associations with both eUPF and Open5GS UPF  [TS 29.244]
+  TC-3:  SMF DNN split: internet -> eUPF, ims -> Open5GS UPF
+  TC-4:  eBPF/XDP program attached on eUPF N3 and N6 interfaces
+  TC-5:  eUPF metrics / REST API reachable
+  TC-6:  Test gNB on the N3 LAN completes NG Setup                 [TS 38.413]
+  TC-7:  UE registers, internet PDU session established
+  TC-8:  UE -> N6 ping through the eUPF (0% loss, RTT)
+  TC-9:  Internet traffic carried by the eUPF, not the Open5GS UPF
+  TC-10: Uplink TCP throughput (iperf3)                            [TS 28.554]
+  TC-11: Downlink TCP throughput (iperf3 -R)                       [TS 28.554]
+  TC-12: Downlink UDP at offered rate: throughput, loss, jitter
+  TC-13: CPU cost: eUPF vs simulator during downlink load
+  TC-14: eUPF healthy afterwards (no restart, PFCP still associated)
+
 ============================================================
   Core suite:   19 features, 213 test cases
   TRL8 add-on:  12 features, 140 test cases  (opt-in)
-  Total:        31 features, 353 test cases
+  Robustness:    9 features,  74 test cases
+  eUPF:          1 feature,   14 test cases  (skips without an eUPF)
+  Total:        41 features, 441 test cases
 ============================================================
 EOF
 }
@@ -633,7 +786,7 @@ Usage: run_tests_5g.sh [OPTIONS]
 
 Options:
   --feature, -f NAME    Run only the specified feature
-  --bundle, -b NAME     Run a curated bundle (5gc, full, trl8, all)
+  --bundle, -b NAME     Run a curated bundle (5gc, full, trl8, robustness, all)
   --test, -t NUM        Run only the specified test case (requires --feature)
   --list, -l            List all features and test cases
   --help, -h            Show this help message
@@ -673,11 +826,25 @@ TRL8 conformance/assurance add-on (opt-in — not in default run or 'full'):
   li_presence_5g      Lawful Interception readiness — ADMF/MDF/POI/X1-X2-X3/HI posture (12 TCs) [TS 33.127/33.128]
   interface_evidence_5g Interface evidence pcaps, endpoint proof, real-HW pcap gate (8 TCs) [TRL8]
 
+Robustness / negative and eUPF (part of --bundle all):
+  bearer_cycle_5g         VoNR QoS flow add/release cycle incl. field gNB's non-standard reply (8 TCs)
+  gpdu_junk_5g            UPF ignores malformed/non-IP G-PDUs, no Error Indication (7 TCs)
+  ran_error_indication_5g gNB -> AMF NGAP ErrorIndication battery (14 TCs)
+  stale_sm_context_5g     AMF holds a PDU session the SMF lost (6 TCs) (restarts the SMF)
+  nas_negative_5g         NAS/5GSM negatives: unknown DNN/slice, PSI 0, bad MAC, plain NAS, replay (9 TCs)
+  ng_reset_5g             NG Reset (partial / all) and SCTP ABORT from the gNB (10 TCs)
+  sip_race_5g             SIP races: INVITE retransmissions, CANCEL races, re-INVITE glare, late ACK (6 TCs)
+  n5_call_waiting_5g      Two parallel calls share one N5 AppSession; ending one keeps the QoS flow (7 TCs)
+  video_upgrade_5g        Audio->video upgrade: QoS rule/flow ops, filter IDs, RAN flows per spec (11 TCs)
+  pfcp_peer_loss_5g       UPF/eUPF PFCP loss: detection, clean reject, recovery (7 TCs) (pauses a UPF)
+  eupf_5g                 eUPF data plane + UL/DL TCP/UDP throughput (14 TCs) (skips without eUPF)
+
 Available bundles:
-  5gc     5GC core smoke test (no UERANSIM needed): regression_5g + 5gc_health + nrf_sbi + ausf_udm + slicing
-  full    Full core bundle: all 19 core features
-  trl8    TRL8 conformance & assurance add-on features only
-  all     full + trl8 (everything)
+  5gc         5GC core smoke test (no UERANSIM needed): regression_5g + 5gc_health + nrf_sbi + ausf_udm + slicing
+  full        Full core bundle: all 19 core features
+  trl8        TRL8 conformance & assurance add-on features only
+  robustness  Robustness/negative features only (pauses a UPF, restarts the SMF)
+  all         full + trl8 + robustness + eupf_5g (everything)
 
 Examples:
   ./run_tests_5g.sh                              # Run default core tests
@@ -736,6 +903,10 @@ wait_for_services() {
         sleep 2
         elapsed=$((elapsed + 2))
     done
+
+    # Functional UERANSIM UE: heal a stale gNB association left by an earlier AMF restart
+    log "Checking UERANSIM functional UE user plane..."
+    log "  $(ensure_functional_ue_5g)"
 
     log "Service readiness check complete"
 }
@@ -831,6 +1002,14 @@ if [ -n "$BUNDLE" ]; then
                 }
             done
             ;;
+        robustness)
+            for key in "${BUNDLE_ROBUSTNESS_FEATURES[@]}"; do
+                run_feature_by_key "$key" || {
+                    echo "Internal error: bundle 'robustness' references unknown feature '$key'"
+                    exit 1
+                }
+            done
+            ;;
         all)
             for key in "${BUNDLE_ALL_FEATURES[@]}"; do
                 run_feature_by_key "$key" || {
@@ -841,7 +1020,7 @@ if [ -n "$BUNDLE" ]; then
             ;;
         *)
             echo "Unknown bundle: $BUNDLE"
-            echo "Available bundles: 5gc, full, trl8, all"
+            echo "Available bundles: 5gc, full, trl8, robustness, all"
             exit 1
             ;;
     esac
@@ -855,7 +1034,7 @@ elif [ -z "$FEATURE" ]; then
 else
     if ! run_feature_by_key "$FEATURE"; then
         echo "Unknown feature: $FEATURE"
-        echo "Available: regression_5g, 5gc_health, nrf_sbi, ausf_udm, registration, pdu_session, pdu_profile_5g, vonr, sms_5g, cdr_5g, slicing, load_5g, security_5g, mms_5g, conference_5g, advanced_sip_5g, stress_5g, video_vonr, qos_flow_5g, nas_conformance_5g, scas_itsar_5g, sbi_conformance_5g, pfcp_n4_5g, ngap_n2_5g, ims_ng114_5g, perf_kpi_5g, ha_resilience_5g, oam_fcaps_5g, charging_5g, li_presence_5g, interface_evidence_5g"
+        echo "Available: regression_5g, 5gc_health, nrf_sbi, ausf_udm, registration, pdu_session, pdu_profile_5g, vonr, sms_5g, cdr_5g, slicing, load_5g, security_5g, mms_5g, conference_5g, advanced_sip_5g, stress_5g, video_vonr, qos_flow_5g, nas_conformance_5g, scas_itsar_5g, sbi_conformance_5g, pfcp_n4_5g, ngap_n2_5g, ims_ng114_5g, perf_kpi_5g, ha_resilience_5g, oam_fcaps_5g, charging_5g, li_presence_5g, interface_evidence_5g, bearer_cycle_5g, gpdu_junk_5g, stale_sm_context_5g, ran_error_indication_5g, nas_negative_5g, ng_reset_5g, sip_race_5g, n5_call_waiting_5g, video_upgrade_5g, pfcp_peer_loss_5g, eupf_5g"
         exit 1
     fi
 fi

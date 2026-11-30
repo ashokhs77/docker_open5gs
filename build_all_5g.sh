@@ -6,7 +6,7 @@
 # This builds ONLY what the 5G SA + VoNR deployment needs:
 #   1/3  docker_open5gs   (base/)               — open5gs core binary (AMF SMF UPF NRF SCP AUSF UDM UDR PCF BSF NSSF)
 #   2/3  docker_kamailio  (ims_base/)            — Kamailio IMS (P-CSCF I-CSCF S-CSCF SMSC)
-#   3/3  compose images   (sa-vonr-deploy.yaml)  — webui dns rtpengine freeswitch mysql pyhss mmsc metrics
+#   3/3  compose images   (sa-vonr-eupf-deploy.yaml)  — webui dns rtpengine freeswitch mysql pyhss mmsc metrics osmohlr osmomsc opensips eupf
 #
 # It deliberately does NOT build any TEST-SUITE tooling. The 5G integration test
 # runner image (docker_test_5g) and UERANSIM (the 5G gNB+UE simulator) are NOT
@@ -17,8 +17,8 @@
 # of this script keeps deployment builds lean and free of simulator dependencies.
 #
 # Key differences vs build_all.sh (4G):
-#   * Compose file is sa-vonr-deploy.yaml instead of 4g-volte-deploy.yaml
-#   * 5G does NOT build: osmohlr, osmomsc (4G/circuit-switched only; saves ~15-25 min)
+#   * Compose file is sa-vonr-eupf-deploy.yaml (eUPF for internet, UPF for ims) instead of 4g-volte-deploy.yaml
+#   * Also builds osmohlr, osmomsc, opensips (call-merge AS) and eupf: all are services of the compose file
 #   * mmsc IS included: MMS rides over the 5G PDU session (SMPP -> SMSC in 5G SA)
 #   * Adds: webui (Open5GS subscriber management UI, needed for 5G MongoDB provisioning)
 #   * Enables BuildKit (DOCKER_BUILDKIT=1) for faster layer caching on re-builds
@@ -37,10 +37,10 @@ export DOCKER_BUILDKIT=1
 
 COMPOSE_FILE="sa-vonr-eupf-deploy.yaml"
 
-# Services in sa-vonr-deploy.yaml that have a build: context (DEPLOYMENT infra).
+# Services in the compose file that have a build: context (DEPLOYMENT infra).
 # IMPORTANT: mongo and all open5gs/kamailio NFs use pre-built images, not listed here.
 # webui is included — 5G-SA only, needed for MongoDB subscriber provisioning.
-# osmohlr/osmomsc are intentionally EXCLUDED (4G-only circuit-switched components).
+# Keep this list equal to the build: services of COMPOSE_FILE and to the summary filter at the end.
 COMPOSE_BUILD_SERVICES="${COMPOSE_BUILD_SERVICES:-webui dns rtpengine freeswitch mysql pyhss mmsc metrics osmohlr osmomsc opensips eupf}"
 
 show_help() {
@@ -61,7 +61,7 @@ Usage (run from anywhere; the script finds the repo root itself):
 Deployment build steps:
   1/3  docker_open5gs   (base/)               — open5gs core binary (5GC NFs)
   2/3  docker_kamailio  (ims_base/)            — Kamailio IMS CSCFs + SMSC
-  3/3  compose images   (sa-vonr-deploy.yaml)  — webui dns rtpengine freeswitch mysql pyhss mmsc metrics
+  3/3  compose images   (sa-vonr-eupf-deploy.yaml)  — webui dns rtpengine freeswitch mysql pyhss mmsc metrics osmohlr osmomsc opensips eupf
 
 Notes:
   * --prune removes ALL unused images and build cache. Named volumes (MongoDB, MySQL data) are NOT removed.
@@ -155,7 +155,7 @@ printf "   docker_kamailio built in %ss\n" "$(secs_since "$t0")"
 # ─── Step 3/3: compose images (sequential) ───────────────────────────────────
 # Services built one at a time to keep peak RAM bounded on small hosts.
 # rtpengine and freeswitch compile from C source and each need ~1-2 GB RAM.
-# osmohlr/osmomsc are intentionally NOT here (4G-only; saves ~15-25 min).
+# Keep the summary image filter at the end in sync with this list.
 CURRENT_STEP="3/3 docker compose build (sequential)"
 banner "[3/3] compose images — built ONE AT A TIME ${COMPOSE_FLAGS:+(no-cache)}"
 t0=$(date +%s)
@@ -179,7 +179,7 @@ CURRENT_STEP="done"
 echo ""
 echo "Built deployment images:"
 docker images --format 'table {{.Repository}}\t{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}' \
-    | grep -E 'REPOSITORY|docker_open5gs|docker_kamailio|docker_dns|docker_rtpengine|docker_freeswitch|docker_mysql|docker_pyhss|docker_open5gs_webui|docker_metrics' \
+    | grep -E 'REPOSITORY|docker_open5gs|docker_kamailio|docker_dns|docker_rtpengine|docker_freeswitch|docker_mysql|docker_pyhss|docker_open5gs_webui|docker_metrics|^mmsc |docker_osmohlr|docker_osmomsc|docker_opensips_as|docker_eupf' \
     || true
 
 echo ""

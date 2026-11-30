@@ -182,6 +182,7 @@ class UE5G:
                     continue
                 if mtype == nas5g.MT_SECURITY_MODE_COMMAND:
                     smc = nas5g.extract_security_mode_command(msg)
+                    smc_body = bytes(nas5g.nas_decapsulate(pdu["nas_pdu"])[2])
                     break
                 r.error = f"expected auth/security, got NAS type {mtype}"
                 return self._finish(r, t0)
@@ -207,33 +208,63 @@ class UE5G:
             r.stage = "security_mode_complete_sent"
             self.conn.send_uplink_nas(self.amf_ue_id, self.ran_ue_id, protected)
 
-            # 6) InitialContextSetupRequest (Registration Accept) or DL Reg Accept
-            pdu, msg, mtype = self._await_nas(timeout)
-            if pdu is None:
-                r.error = "timeout waiting for context setup / Registration Accept"
-                return self._finish(r, t0)
-            if mtype == nas5g.MT_REGISTRATION_REJECT:
-                r.cause = nas5g.extract_reject_cause(msg)
-                r.error = "registration rejected after security"
-                return self._finish(r, t0)
+            # 6) Wait for actual acceptance, replying to matching SMC retries.
+            # Repeated commands must neither fail immediately nor extend the deadline.
+            deadline = time.monotonic() + timeout
+            smc_retries = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    r.error = "timeout waiting for context setup / Registration Accept"
+                    return self._finish(r, t0)
+                pdu, msg, mtype = self._await_nas(remaining)
+                if pdu is None:
+                    r.error = "timeout waiting for context setup / Registration Accept"
+                    return self._finish(r, t0)
+                if mtype == nas5g.MT_REGISTRATION_REJECT:
+                    r.cause = nas5g.extract_reject_cause(msg)
+                    r.error = "registration rejected after security"
+                    return self._finish(r, t0)
 
-            proc = pdu.get("procedure_code")
-            if proc == ngap.PC_INITIAL_CONTEXT_SETUP:
-                # Ack the context, then complete the registration.
-                self.conn.send_initial_context_setup_response(
-                    self.amf_ue_id, self.ran_ue_id)
-                self._send_registration_complete()
-                r.success = True
-                r.stage = "registered"
-                return self._finish(r, t0)
-            if mtype == nas5g.MT_REGISTRATION_ACCEPT:
-                self._send_registration_complete()
-                r.success = True
-                r.stage = "registered"
-                return self._finish(r, t0)
+                proc = pdu.get("procedure_code")
+                if mtype == nas5g.MT_SECURITY_MODE_COMMAND:
+                    # T3560 retransmissions are legitimate while AMF awaits Complete.
+                    # Accept only the same command; a changed command is not a retry.
+                    retry_body = bytes(nas5g.nas_decapsulate(pdu.get("nas_pdu", b""))[2])
+                    if retry_body != smc_body:
+                        r.error = "changed Security Mode Command while awaiting Registration Accept"
+                        return self._finish(r, t0)
+                    smc_retries += 1
+                    if smc_retries > 4:
+                        r.error = "too many Security Mode Command retransmissions"
+                        return self._finish(r, t0)
+                    # Re-protect the Complete using the next uplink NAS COUNT;
+                    # do not reset the active security context or reuse its COUNT.
+                    retry_complete = nas5g.nas_protect(
+                        smc_complete, self.knas_int, count=self.ul_count,
+                        sht=nas5g.SHT_INTEGRITY_CIPHERED_NEW_CTX,
+                        knas_enc=self.knas_enc, nea_id=self.sel_nea)
+                    self.ul_count += 1
+                    self.conn.send_uplink_nas(self.amf_ue_id, self.ran_ue_id, retry_complete)
+                    logger.info("[%s] Replied to Security Mode Command retransmission %d",
+                                self.imsi, smc_retries)
+                    continue
+                if proc == ngap.PC_INITIAL_CONTEXT_SETUP:
+                    # Ack the context, then complete the registration.
+                    self.conn.send_initial_context_setup_response(
+                        self.amf_ue_id, self.ran_ue_id)
+                    self._send_registration_complete()
+                    r.success = True
+                    r.stage = "registered"
+                    return self._finish(r, t0)
+                if mtype == nas5g.MT_REGISTRATION_ACCEPT:
+                    self._send_registration_complete()
+                    r.success = True
+                    r.stage = "registered"
+                    return self._finish(r, t0)
 
-            r.error = f"unexpected post-security PDU (proc={proc}, nas={mtype})"
-            return self._finish(r, t0)
+                r.error = f"unexpected post-security PDU (proc={proc}, nas={mtype})"
+                return self._finish(r, t0)
         except Exception as e:                      # pragma: no cover
             r.error = f"{type(e).__name__}: {e}"
             return self._finish(r, t0)

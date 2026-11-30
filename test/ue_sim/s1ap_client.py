@@ -19,6 +19,7 @@ Reference: 3GPP TS 36.413 (S1AP)
 """
 
 import logging
+from functools import wraps
 import socket
 import struct
 import threading
@@ -29,6 +30,19 @@ from typing import Optional, Tuple, Dict, Any, Callable
 from .config import Config
 
 logger = logging.getLogger(__name__)
+
+
+# pycrate's compiled S1AP PDU (including its APER state) is shared by the
+# encoder and every decoder thread. Hold one lock for each complete operation.
+_S1AP_CODEC_LOCK = threading.RLock()
+
+
+def _serialized_s1ap_codec(method):
+    @wraps(method)
+    def locked(*args, **kwargs):
+        with _S1AP_CODEC_LOCK:
+            return method(*args, **kwargs)
+    return locked
 
 
 # ================================================================
@@ -106,6 +120,7 @@ class S1APEncoder:
     _s1ap_pdu = None
 
     @classmethod
+    @_serialized_s1ap_codec
     def _init_pycrate(cls):
         """Try to load pycrate S1AP definitions."""
         if cls._s1ap_pdu is not None:
@@ -128,8 +143,8 @@ class S1APEncoder:
         """Get the S1AP PDU object for encoding.
 
         In pycrate, ASN.1 types from compiled modules are singleton objects.
-        We don't clone them — we just set_val() on them each time before encoding.
-        The set_val() call in each encode_* method overwrites any previous state.
+        Complete encode/decode operations use the shared codec lock so another
+        thread cannot overwrite the singleton between set_val() and to_aper().
         """
         return cls._s1ap_pdu
 
@@ -157,6 +172,7 @@ class S1APEncoder:
         return cls._encode_s1_setup_template(plmn, enb_id, enb_name, tac)
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_s1_setup_pycrate(
         cls, plmn: bytes, enb_id: int, enb_name: str, tac: int
     ) -> bytes:
@@ -297,6 +313,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_initial_ue_pycrate(
         cls, enb_ue_id, nas_pdu, plmn, tac, cell_id, rrc_cause
     ) -> bytes:
@@ -426,6 +443,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_ul_nas_pycrate(cls, mme_ue_id, enb_ue_id, nas_pdu, plmn, tac, cell_id):
         """Encode UplinkNASTransport using pycrate."""
         pdu = cls._get_pdu()
@@ -543,6 +561,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_ctx_setup_resp_pycrate(
         cls, mme_ue_id, enb_ue_id, erab_id, gtp_teid, transport_addr
     ):
@@ -658,6 +677,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_erab_setup_resp_pycrate(
         cls, mme_ue_id, enb_ue_id, erab_id, gtp_teid, transport_addr
     ):
@@ -750,6 +770,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def encode_ue_context_release_request(
         cls, mme_ue_id: int, enb_ue_id: int, cause_type: str = "radioNetwork",
         cause_value: int = 20  # user-inactivity — triggers ECM-IDLE (Release Access Bearers),
@@ -818,6 +839,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def _encode_ctx_release_req_pycrate(cls, mme_ue_id, enb_ue_id, cause_type, cause_value):
         """Encode UEContextReleaseRequest using pycrate.
 
@@ -927,6 +949,7 @@ class S1APEncoder:
         )
 
     @classmethod
+    @_serialized_s1ap_codec
     def encode_ue_context_release_complete(
         cls, mme_ue_id: int, enb_ue_id: int
     ) -> bytes:
@@ -1147,6 +1170,7 @@ class S1APDecoder:
     _s1ap_pdu = None
 
     @classmethod
+    @_serialized_s1ap_codec
     def _init_pycrate(cls):
         """Try to initialize pycrate for decoding."""
         if cls._s1ap_pdu is not None:
@@ -1187,6 +1211,7 @@ class S1APDecoder:
         return cls._decode_template(data)
 
     @classmethod
+    @_serialized_s1ap_codec
     def _decode_pycrate(cls, data: bytes) -> Dict[str, Any]:
         """Decode using pycrate."""
         result = {}
@@ -1729,6 +1754,15 @@ class S1APClient:
         if nas_pdu:
             logger.debug("Extracted NAS PDU (%d bytes): %s",
                          len(nas_pdu), nas_pdu.hex()[:40] + "...")
+
+        if not nas_pdu:
+            logger.warning(
+                "S1AP message without NAS: procedure=%s (%s), pdu_type=%s, "
+                "enb_ue_id=%s, mme_ue_id=%s, error=%s",
+                proc_code, decoded.get('procedure_name', 'unknown'),
+                decoded.get('pdu_type', 'unknown'), decoded.get('enb_ue_id'),
+                decoded.get('mme_ue_id'), decoded.get('error', ''),
+            )
 
         return nas_pdu, decoded
 

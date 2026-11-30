@@ -259,5 +259,9 @@ run_ha_resilience_5g_tests() {
         pass "HA / restoration evidence summary emitted (${summary})"
     fi
 
+    # The AMF restart above leaves UERANSIM's gNB without an NG association (it never
+    # reconnects); re-attach nr-gnb/nr-ue so the next run starts with a working UE.
+    log "  $(ensure_functional_ue_5g)"
+
     end_feature
 }

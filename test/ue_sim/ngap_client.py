@@ -16,6 +16,7 @@ Only the NGAP layer lives here; the NAS payloads it carries are built by
 :mod:`ue_sim.nas5g`.
 """
 
+from functools import wraps
 import logging
 import socket
 import struct
@@ -52,7 +53,20 @@ IE_USER_LOCATION_INFORMATION = 121
 _ngap_pdu = None
 _ngap_import_error = None
 
+# Compiled pycrate NGAP objects are mutable singletons. The receive thread
+# and all UE workers must serialize complete encode/decode operations.
+_NGAP_CODEC_LOCK = threading.RLock()
 
+
+def _serialized_ngap_codec(method):
+    @wraps(method)
+    def locked(*args, **kwargs):
+        with _NGAP_CODEC_LOCK:
+            return method(*args, **kwargs)
+    return locked
+
+
+@_serialized_ngap_codec
 def _get_pdu_cls():
     """Lazily import and return the NGAP top-level PDU class (singleton)."""
     global _ngap_pdu, _ngap_import_error
@@ -114,6 +128,7 @@ def _ie(ie_id: int, criticality: str, value_name: str, value: Any) -> dict:
 # ---------------------------------------------------------------------------
 # Message encoders
 # ---------------------------------------------------------------------------
+@_serialized_ngap_codec
 def encode_ng_setup_request(plmn: bytes, gnb_id: int, tac: bytes,
                             ran_node_name: str = "ue5gsim",
                             sst: bytes = b"\x01",
@@ -135,6 +150,7 @@ def encode_ng_setup_request(plmn: bytes, gnb_id: int, tac: bytes,
     return pdu.to_aper()
 
 
+@_serialized_ngap_codec
 def encode_initial_ue_message(ran_ue_id: int, nas_pdu: bytes, plmn: bytes,
                               nr_cell_id: int, tac: bytes,
                               rrc_cause: str = "mo-Signalling",
@@ -159,6 +175,7 @@ def encode_initial_ue_message(ran_ue_id: int, nas_pdu: bytes, plmn: bytes,
     return pdu.to_aper()
 
 
+@_serialized_ngap_codec
 def encode_initial_context_setup_response(amf_ue_id: int, ran_ue_id: int) -> bytes:
     """InitialContextSetupResponse (successfulOutcome) - ack the AMF's context
     setup so the registration procedure can complete. No PDU-session IEs (this
@@ -176,6 +193,7 @@ def encode_initial_context_setup_response(amf_ue_id: int, ran_ue_id: int) -> byt
     return pdu.to_aper()
 
 
+@_serialized_ngap_codec
 def encode_uplink_nas_transport(amf_ue_id: int, ran_ue_id: int, nas_pdu: bytes,
                                 plmn: bytes, nr_cell_id: int,
                                 tac: bytes) -> bytes:
@@ -198,6 +216,7 @@ def encode_uplink_nas_transport(amf_ue_id: int, ran_ue_id: int, nas_pdu: bytes,
 # ---------------------------------------------------------------------------
 # Decoder
 # ---------------------------------------------------------------------------
+@_serialized_ngap_codec
 def decode_pdu(data: bytes) -> Dict[str, Any]:
     """Decode an NGAP PDU into {pdu_type, procedure_code, message, ies{...}}.
 

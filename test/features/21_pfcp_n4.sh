@@ -9,8 +9,8 @@
 # prone). Complements regression TC-10/11/12 (PFCP/GTP health) with conformance depth.
 #
 # Calibration: PASS on real evidence; SKIP when a procedure needs attach traffic
-# or debug verbosity; FAIL only on a genuine defect (both nodes of an association
-# up but NO association at all).
+# or debug verbosity; FAIL on recorded association loss without later recovery.
+# Missing log evidence alone is inconclusive, not proof of a broken association.
 #
 # Tests:
 #   TC-1:  SGW-U PFCP server bound (8805/UDP)                   [TS 29.244]
@@ -27,6 +27,50 @@
 #   TC-12: PFCP association restoration / recovery handling       [TS 23.527]
 
 set +e
+
+# Association messages are emitted once, so a recent-line window is not state.
+# Read only this process run and let the latest lifecycle event win, preventing
+# an old success from hiding a later association loss or a container restart.
+_pfcp_association_evidence() {
+    local node="$1" started
+    started=$(docker inspect --format '{{.State.StartedAt}}' "$node" 2>/dev/null) || started=""
+    case "$started" in
+        ????-??-??T*) ;;
+        *) printf '%s\n' 'unknown|Container start time unavailable'; return ;;
+    esac
+    docker logs --since "$started" "$node" 2>&1 | awk '
+        /PFCP associated|PFCP\[(REQ|RSP)\] has already been associated/ {
+            state="up"; evidence=$0
+        }
+        /PFCP de-associated|No Heartbeat from/ {
+            state="down"; evidence=$0
+        }
+        END {
+            if (state == "") print "unknown|No association lifecycle evidence in current container run"
+            else print state "|" evidence
+        }'
+}
+
+_pfcp_check_association() {
+    local label="$1" left="$2" right="$3" left_evidence right_evidence
+    if ! container_is_running "$left" || ! container_is_running "$right"; then
+        skip "$label PFCP association" "$left and/or $right not running"
+        return
+    fi
+    left_evidence=$(_pfcp_association_evidence "$left")
+    right_evidence=$(_pfcp_association_evidence "$right")
+    append_report_block "$label association lifecycle" \
+        "$(printf '%s: %s\n%s: %s' "$left" "$left_evidence" "$right" "$right_evidence")"
+    if [ "${left_evidence%%|*}" = down ] || [ "${right_evidence%%|*}" = down ]; then
+        fail "$label PFCP association lost without later recovery evidence" \
+            "$left: $left_evidence; $right: $right_evidence"
+    elif [ "${left_evidence%%|*}" = up ] || [ "${right_evidence%%|*}" = up ]; then
+        pass "$label PFCP association evidenced in current container run (TS 29.244)"
+    else
+        skip "$label PFCP association" \
+            "Current-run logs are inconclusive; confirm with live Sxa/Sxb traffic, not container status alone"
+    fi
+}
 
 run_pfcp_n4_tests() {
     start_feature "PFCP Conformance"
@@ -64,36 +108,13 @@ run_pfcp_n4_tests() {
     # TC-3: Sxa SGW-C <-> SGW-U PFCP association
     _TEST_NUM=$((_TEST_NUM + 1))
     if should_run_test $_TEST_NUM; then
-        local c_assoc="" u_assoc=""
-        $sgwc_up && c_assoc=$(docker_logs_recent_matches "sgwc" "PFCP associated|has already been associated" 20)
-        $sgwu_up && u_assoc=$(docker_logs_recent_matches "sgwu" "PFCP associated|has already been associated" 20)
-        if [ -n "$c_assoc" ] || [ -n "$u_assoc" ]; then
-            pass "Sxa SGW-C<->SGW-U PFCP association established (TS 29.244)"
-            append_report_block "Sxa association" "$(printf '%s\n%s' "$c_assoc" "$u_assoc" | grep -i assoc | tail -2)"
-        elif $sgwc_up && $sgwu_up; then
-            fail "SGW-C and SGW-U both running but NO Sxa PFCP association evidence" \
-                 "Sxa may be down — check SGW-C/SGW-U PFCP addresses and reachability"
-        else
-            skip "Sxa SGW-C<->SGW-U association" "SGW-C and/or SGW-U not running"
-        fi
+        _pfcp_check_association "Sxa SGW-C<->SGW-U" sgwc sgwu
     fi
 
     # TC-4: Sxb SMF <-> UPF PFCP association
     _TEST_NUM=$((_TEST_NUM + 1))
     if should_run_test $_TEST_NUM; then
-        local s_assoc="" u2_assoc=""
-        $smf_up && s_assoc=$(docker_logs_recent_matches "smf" "PFCP associated|has already been associated" 20)
-        $upf_up && u2_assoc=$(docker_logs_recent_matches "upf" "PFCP associated|has already been associated" 20)
-        if [ -n "$s_assoc" ] && [ -n "$u2_assoc" ]; then
-            pass "Sxb SMF<->UPF mutual PFCP association established (both nodes confirm — TS 29.244)"
-        elif [ -n "$s_assoc" ] || [ -n "$u2_assoc" ]; then
-            pass "Sxb SMF<->UPF PFCP association evidenced on one node — association up"
-        elif $smf_up && $upf_up; then
-            fail "SMF and UPF both running but NO Sxb PFCP association evidence" \
-                 "Sxb may be down — check SMF/UPF PFCP addresses and reachability"
-        else
-            skip "Sxb SMF<->UPF association" "SMF and/or UPF not running"
-        fi
+        _pfcp_check_association "Sxb SMF<->UPF" smf upf
     fi
 
     # TC-5: PFCP node configuration audit (mutual server/client)

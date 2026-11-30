@@ -268,9 +268,10 @@ run_sms_5g_tests() {
             skip "48h expiry" "MySQL smsc DB not accessible"
         else
             _sms5g_db "DELETE FROM smsc.messages WHERE text='SF-EXPIRY-PROBE-5G';" >/dev/null 2>&1
-            _sms5g_db "INSERT INTO smsc.messages (caller,callee,text,dcs,valid) VALUES ('9876540700','${SF_TO}','SF-EXPIRY-PROBE-5G',0,DATE_SUB(NOW(),INTERVAL 49 HOUR));" >/dev/null 2>&1
             local exp_before exp_after _w
-            exp_before=$(_sms5g_db "SELECT COUNT(*) FROM smsc.messages WHERE text='SF-EXPIRY-PROBE-5G';")
+            # Rows inserted, read in the same session: the worker may already delete
+            # the over-age row before a separate SELECT COUNT could see it.
+            exp_before=$(_sms5g_db "INSERT INTO smsc.messages (caller,callee,text,dcs,valid) VALUES ('9876540700','${SF_TO}','SF-EXPIRY-PROBE-5G',0,DATE_SUB(NOW(),INTERVAL 49 HOUR)); SELECT ROW_COUNT();")
             # Poll for the rtimer worker (3s cadence) to expire it — up to ~24s. A fixed
             # short sleep is flaky under full-bundle load, where a worker pass can be slow
             # (it also services offline store-and-forward SUBSCRIBEs before this DELETE).

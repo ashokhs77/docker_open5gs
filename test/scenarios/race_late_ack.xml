@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!--
+  The 200 OK is ACKed only after 8 s, so the far end retransmits its 2xx after the
+  P-CSCF INVITE transaction has ended (Rev54 [LATE_2XX] onreply_route drops those).
+  The late ACK must still complete the dialog. Run with -default_behaviors none.
+  IMS_DOMAIN is substituted by the test before execution; [service] = conference room.
+-->
+<scenario name="Race: ACK withheld (late 2xx retransmissions)">
+  <send start_txn="inv">
+    <![CDATA[
+      INVITE sip:[service]@IMS_DOMAIN SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=z9hG4bK-race-[pid]-[call_number]
+      Max-Forwards: 70
+      From: <sip:9876540750@IMS_DOMAIN>;tag=race[call_number]
+      To: <sip:[service]@IMS_DOMAIN>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:9876540750@[local_ip]:[local_port]>
+      Allow: INVITE,ACK,BYE,CANCEL,UPDATE
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=sipp 1 1 IN IP4 [local_ip]
+      s=Race
+      c=IN IP4 [local_ip]
+      t=0 0
+      m=audio 20000 RTP/AVP 96 8 0
+      a=rtpmap:96 AMR-WB/16000
+      a=rtpmap:8 PCMA/8000
+      a=rtpmap:0 PCMU/8000
+      a=sendrecv
+    ]]>
+  </send>
+  <recv response="100" response_txn="inv" optional="true" timeout="5000"/>
+  <recv response="180" response_txn="inv" optional="true" timeout="5000"/>
+  <recv response="183" response_txn="inv" optional="true" timeout="5000"/>
+  <recv response="200" response_txn="inv" rtd="true" rrs="true" timeout="10000"/>
+  <pause milliseconds="8000"/>
+  <send ack_txn="inv">
+    <![CDATA[
+      ACK [next_url] SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      Max-Forwards: 70
+      Route: [routes]
+      From: <sip:9876540750@IMS_DOMAIN>;tag=race[call_number]
+      To: <sip:[service]@IMS_DOMAIN>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Contact: <sip:9876540750@[local_ip]:[local_port]>
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <pause/>
+  <send retrans="500">
+    <![CDATA[
+      BYE [next_url] SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      Max-Forwards: 70
+      Route: [routes]
+      From: <sip:9876540750@IMS_DOMAIN>;tag=race[call_number]
+      To: <sip:[service]@IMS_DOMAIN>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 9 BYE
+      Contact: <sip:9876540750@[local_ip]:[local_port]>
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv response="200" timeout="5000"/>
+</scenario>

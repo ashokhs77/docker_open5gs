@@ -165,6 +165,9 @@ FEATURES_4G = [
     ("interface_evidence.txt", "Interface Evidence", "Assurance / Ops",
      "Packet/interface evidence pack: pcap toolchain, DNS/SIP pcap artifacts, S1/PFCP/GTP/SIP endpoint proof, and REAL_HW pcap attachment gate.",
      "TS 36.413, TS 29.244, TS 24.229, TRL8 evidence"),
+    ("enb_errorindication_handling_4g_negative.txt", "eNB ErrorIndication handling", "Robustness / Negative",
+     "S1AP ErrorIndication battery from the eNB: per-cause handling, unknown/inconsistent IDs, IDs from another eNB, MME health afterwards.",
+     "TS 36.413 8.7.5, 9.1.10.2"),
 ]
 
 FEATURES_5G = [
@@ -261,6 +264,41 @@ FEATURES_5G = [
     ("interface_evidence_5g.txt", "Interface Evidence (5G)", "Assurance / Ops",
      "Packet/interface evidence pack: pcap toolchain, NRF/SIP pcap artifacts, N2/N4/N3/SIP endpoint proof, and REAL_HW pcap attachment gate.",
      "TS 38.413, TS 29.244, TS 29.500, TS 24.229, TRL8 evidence"),
+    # Robustness / negative (report file names follow start_feature() in each script)
+    ("vonr_bearer_cycle_5g_core_only.txt", "VoNR Bearer Cycle (core only)", "Robustness / Negative",
+     "Second-call voice QoS flow add/release/re-add on one IMS PDU session, incl. the field gNB's non-standard release reply (simulated gNB/UE, real core).",
+     "TS 23.502 4.3.3, TS 24.501, TS 38.413"),
+    ("upf_ignores_malformed_gpdus_5g_core_only.txt", "UPF ignores malformed G-PDUs", "Robustness / Negative",
+     "Replays the field gNB's non-IP/truncated G-PDUs on a live N3 tunnel: UPF must drop them without GTP-U Error Indication, session keeps working.",
+     "TS 29.281, TS 29.244"),
+    ("gnb_errorindication_handling_5g_negative.txt", "gNB ErrorIndication handling", "Robustness / Negative",
+     "NGAP ErrorIndication battery from the gNB: per-cause handling, unknown/inconsistent IDs, IDs from another gNB, AMF health afterwards.",
+     "TS 38.413 8.7.4, 10.6"),
+    ("stale_sm_context_after_smf_loss_5g_negative.txt", "Stale SM context after SMF loss", "Robustness / Negative",
+     "SMF restart loses the SM context while the AMF keeps it: the re-requested PSI must get a new PDU session (no ErrorIndication).",
+     "TS 24.501 5.4.5.2.3, TS 23.527"),
+    ("nas_and_5gsm_negatives_5g.txt", "NAS / 5GSM negatives", "Robustness / Negative",
+     "Unknown DNN, unsubscribed slice, reserved PSI, wrong NAS MAC, unprotected NAS after security and a replayed message must be rejected or discarded; the UE context must survive.",
+     "TS 24.501 4.4.4.3, 6.4.1.4, TS 33.501 6.4"),
+    ("ng_reset_and_sctp_loss_5g_negative.txt", "NG Reset and SCTP loss", "Robustness / Negative",
+     "Partial and full NG Reset plus an SCTP ABORT from a gNB with attached UEs: acknowledged, only reset contexts released, UEs and gNB recover.",
+     "TS 38.413 8.7.1, 8.7.4"),
+    ("sip_race_conditions_5g_ims.txt", "SIP race conditions", "Robustness / Negative",
+     "INVITE retransmission burst, CANCEL before/after 200, overlapping re-INVITEs and a withheld ACK through the P-CSCF, with dialog/channel leak checks.",
+     "RFC 3261 9.1, 13.3.1.4, 14.1/14.2, 17.2.1"),
+    ("n5_appsession_sharing_with_call_waiting_5g.txt", "N5 AppSession sharing (call waiting)", "Robustness / Negative",
+     "Two parallel calls of one UE through the real P-CSCF share one N5 AppSession; ending one must keep the voice QoS flow, ending the last must release it (Rev54).",
+     "TS 29.514, TS 23.503, TS 24.229"),
+    ("video_upgrade_qos_signalling_5g_core_only.txt", "Video upgrade QoS signalling", "Robustness / Negative",
+     "Audio->video upgrade replayed on N5/N2/N1: existing QoS rule/flow never re-created, changed audio filters replaced, packet filter IDs unique in the PDU session, RAN gets only new or QoS-changed flows.",
+     "TS 24.501 9.11.4.12/9.11.4.13, TS 23.502 4.3.3.2, TS 38.413 9.3.4.3"),
+    ("pfcp_peer_loss_5g_negative.txt", "PFCP peer loss", "Robustness / Negative",
+     "The internet-DNN UPF (eUPF or Open5GS UPF) stops answering PFCP: SMF detection, clean reject of new sessions without fallback, ims unaffected, recovery.",
+     "TS 23.527 4.4, TS 29.244 6.2.6"),
+    # eUPF (sa-vonr-eupf-deploy.yaml)
+    ("eupf_data_plane_5g.txt", "eUPF Data Plane (5G)", "Capacity & Performance",
+     "eUPF (eBPF/XDP) for the internet DNN: PFCP association, DNN split, XDP attach, end-to-end ping and UL/DL TCP/UDP throughput through a test gNB on the N3 LAN, eUPF CPU cost.",
+     "TS 29.244, TS 29.281, TS 28.554"),
 ]
 
 CATEGORY_ORDER_4G = ["Core EPS & E2E", "IMS Voice/Video", "Messaging",
@@ -270,6 +308,7 @@ CATEGORY_ORDER_4G = ["Core EPS & E2E", "IMS Voice/Video", "Messaging",
                      "Optional / disabled"]
 CATEGORY_ORDER_5G = ["Core 5GS & E2E", "IMS Voice/Video", "Messaging",
                      "Charging & Records", "Capacity & Performance",
+                     "Robustness / Negative",
                      "Security & Conformance", "Assurance / Ops"]
 
 # --------------------------------------------------------------------------- #

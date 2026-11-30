@@ -212,6 +212,28 @@ class SIPClient(SupplementaryMixin):
     # ================================================================
     # SIP REGISTER with IMS AKA
     # ================================================================
+    def _receive_register_response(self, timeout: Optional[float] = None) -> Optional[str]:
+        """Wait for this REGISTER transaction, ignoring unrelated socket traffic."""
+        deadline = time.monotonic() + (Config.SIP_TIMEOUT if timeout is None else timeout)
+        call_id, cseq = self._call_id, self._cseq
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            response = self._receive_sip(timeout=remaining)
+            if response is None:
+                return None
+            cseq_header = (self._extract_header(response, "CSeq") or "").split()
+            if (not self._response_matches(response, call_id, "REGISTER", cseq)
+                    or len(cseq_header) != 2 or cseq_header[1].upper() != "REGISTER"):
+                first_line = response.splitlines()[0] if response.splitlines() else "<keepalive>"
+                logger.warning("Skipped non-matching traffic while waiting for REGISTER "
+                               "Call-ID=%s CSeq=%d: %s", call_id, cseq, first_line[:160])
+                continue
+            if self._parse_status_code(response) < 200:
+                continue
+            return response
+
     def register(self) -> bool:
         """
         Perform IMS registration with AKA authentication.
@@ -253,7 +275,7 @@ class SIPClient(SupplementaryMixin):
             status_code = 0
             response = None
             for _ in range(10):  # max 10 provisional responses
-                response = self._receive_sip(timeout=Config.SIP_TIMEOUT)
+                response = self._receive_register_response(timeout=Config.SIP_TIMEOUT)
                 if response is None:
                     if attempt == 0:
                         logger.warning("No response to REGISTER, retrying once")
@@ -294,7 +316,7 @@ class SIPClient(SupplementaryMixin):
                 response = None
                 status_code = 0
                 for _ in range(10):
-                    response = self._receive_sip(timeout=Config.SIP_TIMEOUT)
+                    response = self._receive_register_response(timeout=Config.SIP_TIMEOUT)
                     if response is None:
                         if attempt == 0:
                             logger.warning("No response to authenticated REGISTER, retrying once")
@@ -337,7 +359,7 @@ class SIPClient(SupplementaryMixin):
                     response = None
                     status_code = 0
                     for _ in range(10):
-                        response = self._receive_sip(timeout=Config.SIP_TIMEOUT)
+                        response = self._receive_register_response(timeout=Config.SIP_TIMEOUT)
                         if response is None:
                             if attempt == 0:
                                 logger.warning("No response to third REGISTER, retrying once")
@@ -409,7 +431,7 @@ class SIPClient(SupplementaryMixin):
         dereg_msg = self._build_register(expires=0, with_auth=True)
         self._send_sip(dereg_msg)
 
-        response = self._receive_sip(timeout=5.0)
+        response = self._receive_register_response(timeout=5.0)
         if response:
             status_code = self._parse_status_code(response)
             if status_code == 200:

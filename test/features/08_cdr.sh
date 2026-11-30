@@ -23,6 +23,14 @@
 
 set +e
 
+# Rows of conf_cdr.csv for bridge $2 whose StartTime (field 6, "YYYY-MM-DD
+# HH:MM:SS") is >= $3. The CDR writer drops rows older than 7 days on every
+# write, so comparing row counts before/after a call is unreliable: adding one
+# row can remove many old ones. Compare by StartTime instead.
+conf_cdr_rows_since() {
+    docker exec "$1" awk -F',' -v room="$2" -v mark="$3"         'NR > 1 && $8 == room && $6 >= mark' /cdr-logs/conf_cdr.csv 2>/dev/null
+}
+
 source /opt/test/lib/common.sh
 source /opt/test/lib/sipp_helpers.sh
 
@@ -48,21 +56,18 @@ run_cdr_tests() {
     _TEST_NUM=$((_TEST_NUM + 1))
     if should_run_test $_TEST_NUM; then
         log "TC-${_TEST_NUM}: CDR htable configured in S-CSCF"
+        # Query table metadata, not every stored CDR key: htable.dump grows
+        # across runs and can exceed kamcmd's reply buffer on a healthy table.
         local htable_result
-        htable_result=$(docker_exec scscf "kamcmd htable.dump cdr" 2>&1)
+        htable_result=$(docker_exec scscf "kamcmd htable.listTables" 2>&1)
         local rc=$?
 
-        if [ $rc -eq 0 ]; then
-            pass "CDR htable module is loaded and accessible on scscf"
+        if [ $rc -ne 0 ]; then
+            fail "Cannot query S-CSCF htable inventory" "kamcmd exit: $rc, output: $htable_result"
+        elif printf '%s\n' "$htable_result" | grep -Eq '^[[:space:]]*name:[[:space:]]*"?cdr"?[[:space:]]*$'; then
+            pass "CDR htable is present in the live S-CSCF table inventory"
         else
-            # Fallback: check if htable module is loaded in kamailio config
-            local config_check
-            config_check=$(docker_exec scscf "grep -c htable /etc/kamailio/kamailio.cfg" 2>&1)
-            if [ "$config_check" -gt 0 ] 2>/dev/null; then
-                pass "CDR htable module configured in kamailio.cfg (kamcmd returned non-zero but config present)"
-            else
-                fail "CDR htable not configured on scscf" "kamcmd exit: $rc, output: $htable_result"
-            fi
+            fail "CDR htable missing from live S-CSCF inventory" "$htable_result"
         fi
     fi
 
@@ -314,10 +319,9 @@ run_cdr_tests() {
             skip "Conference CDR via real UE path" \
                  "UE simulator environment not available (attach/IPSec) — cannot exercise the P-CSCF conference path"
         else
-            # Baseline: how many rows already reference this bridge id (col ConfBridgeID)
-            local before_rows
-            before_rows=$(docker_exec pcscf "test -f /cdr-logs/conf_cdr.csv && grep -c ',${conf_room},' /cdr-logs/conf_cdr.csv || echo 0" 2>/dev/null | tr -dc '0-9')
-            before_rows=${before_rows:-0}
+            # Mark on the P-CSCF clock, 5 s early (see conf_cdr_rows_since).
+            local mark
+            mark=$(docker exec pcscf date -d '-5 seconds' '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
 
             # Register a real UE and place a conference call to ${conf_room} via the P-CSCF.
             local call_out
@@ -361,15 +365,14 @@ finally:
             else
                 sleep 2   # let the P-CSCF exec_msg flush the CDR row(s)
                 local after_rows new_row
-                after_rows=$(docker_exec pcscf "test -f /cdr-logs/conf_cdr.csv && grep -c ',${conf_room},' /cdr-logs/conf_cdr.csv || echo 0" 2>/dev/null | tr -dc '0-9')
-                after_rows=${after_rows:-0}
-                new_row=$(docker_exec pcscf "grep ',${conf_room},' /cdr-logs/conf_cdr.csv | head -1" 2>/dev/null)
+                new_row=$(conf_cdr_rows_since pcscf "$conf_room" "$mark")
+                after_rows=$(printf '%s' "$new_row" | grep -c .)
 
-                if [ "${after_rows:-0}" -gt "${before_rows:-0}" ] 2>/dev/null; then
-                    pass "Real UE dialed conference ${conf_room} (register→P-CSCF→FreeSWITCH) and a conf_cdr.csv row was written (rows ${before_rows}->${after_rows}); newest: ${new_row}"
+                if [ -n "$mark" ] && [ "${after_rows:-0}" -gt 0 ] 2>/dev/null; then
+                    pass "Real UE dialed conference ${conf_room} (register→P-CSCF→FreeSWITCH) and ${after_rows} conf_cdr.csv row(s) were written since ${mark}; newest: $(printf '%s' "$new_row" | head -1)"
                 else
                     fail "UE conference call to ${conf_room} succeeded but NO conf_cdr.csv row was written" \
-                         "FreeSWITCH-sourced conference CDR did not fire (before=${before_rows}, after=${after_rows}) — check freeswitch mod_lua conference_cdr.lua + the /cdr-logs mount; a LEG row is written when the member LEAVES, so ensure the call ended"
+                         "FreeSWITCH-sourced conference CDR did not fire (no row with StartTime >= '${mark:-<pcscf date failed>}') — check freeswitch mod_lua conference_cdr.lua + the /cdr-logs mount; a LEG row is written when the member LEAVES, so ensure the call ended"
                 fi
             fi
         fi

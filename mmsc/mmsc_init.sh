@@ -12,9 +12,10 @@ else
 fi
 cp /usr/local/mbuni/etc/mbuni.conf /tmp/mbuni.conf
 
-# Fix Windows line endings in nib_registry.conf
-sed -i 's/\r//' /etc/mmsc/nib_registry.conf
-sed -i 's/\r//' /etc/mmsc/location_listener.py
+# nib_registry.conf and location_listener.py are single-file bind mounts:
+# 'sed -i' cannot rename over them ("Device or resource busy"). Windows CRs
+# are stripped while reading the registry below instead; Python reads CRLF
+# fine and location_listener.py strips each registry line itself.
 
 # Substitute MMSC_IP first
 sed -i "s|MMSC_IP|${MMSC_IP}|g" /tmp/kannel.conf
@@ -71,7 +72,7 @@ from mmsc@${MMSC_IP}
 EOF
     echo "Added msmtp account for NIB${NIB_NUM} ? ${NIB_IP}:25"
 
-done < /etc/mmsc/nib_registry.conf
+done < <(tr -d '\r' < /etc/mmsc/nib_registry.conf)
 
 # Set default msmtp account
 if [ -n "$FIRST_REMOTE_NIB" ]; then
@@ -158,13 +159,13 @@ fi
 
 # Start Kannel smsbox
 echo "Starting Kannel smsbox..."
-/usr/local/kannel/sbin/smsbox /tmp/kannel.conf &
+/usr/local/kannel/sbin/smsbox -v 2 /tmp/kannel.conf &
 sleep 3
 
 # Start Mbuni MMSBox VAS gateway for SendMMS/MM7 application ingress.
 # The mmsc daemon handles subscriber-facing MM1/MM7; mmsbox owns sendmms-port.
 echo "Starting Mbuni MMSBox VAS gateway..."
-/usr/local/mbuni/bin/mmsbox /tmp/mbuni.conf &
+/usr/local/mbuni/bin/mmsbox -v 2 /tmp/mbuni.conf &
 MMSBOX_PID=$!
 sleep 3
 
@@ -176,5 +177,5 @@ fi
 
 # Start Mbuni MMSC
 echo "Starting Mbuni MMSC..."
-exec /usr/local/mbuni/bin/mmsc /tmp/mbuni.conf
+exec /usr/local/mbuni/bin/mmsc -v 2 /tmp/mbuni.conf
 

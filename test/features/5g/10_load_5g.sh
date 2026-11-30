@@ -357,6 +357,15 @@ run_load_5g_tests() {
             local res reg pdu el snap
             res=$(ue_load_register 256 80)
             reg=$(echo "$res" | awk '{print $1+0}'); pdu=$(echo "$res" | awk '{print $2+0}'); el=$(echo "$res" | awk '{print $3+0}')
+            # One retry, as in TC-9: a UERANSIM load gNB/UE start that fails right after the
+            # previous ramp's teardown gives 0 registrations, which says nothing about the core
+            # (TC-11 registers 512 natively right after). A real core ceiling fails the retry too.
+            if [ "$reg" -lt 128 ]; then
+                log "    [headroom] 256 attempt registered ${reg}; retrying once after teardown"
+                ue_load_teardown; sleep 6
+                res=$(ue_load_register 256 100)
+                reg=$(echo "$res" | awk '{print $1+0}'); pdu=$(echo "$res" | awk '{print $2+0}'); el=$(echo "$res" | awk '{print $3+0}')
+            fi
             snap=$(docker stats --no-stream --format '{{.Name}} {{.CPUPerc}}/{{.MemUsage}}' amf smf upf nrf 2>/dev/null | sed 's# / .*GiB##g' | tr '\n' ' ')
             echo "  5G core at ${reg} concurrent UEs: ${snap}" >> "$_FEATURE_REPORT"
             ue_load_teardown; sleep 4
@@ -402,11 +411,12 @@ run_load_5g_tests() {
             echo "  5G native NGAP burst: ${nb_reg}/${nb_target} registered in ${nb_secs}s over ONE gNB SCTP assoc; core [${snap}]" >> "$_FEATURE_REPORT"
             append_report_block "5G native NGAP registration burst" "$nb_json"
             if [ "$nb_reg" -ge "$nb_target" ]; then
-                pass "5G native registration burst: ${nb_reg}/${nb_target} concurrent UEs registered over ONE gNB association in ${nb_secs}s — full 4G-matched target met; ceiling is the 5G core, not the load tool"
+                pass "5G native registration burst: ${nb_reg}/${nb_target} concurrent UEs registered over ONE gNB association in ${nb_secs}s — full registration target met"
             elif [ "$nb_reg" -ge $(( nb_target * 90 / 100 )) ]; then
-                pass "5G native registration burst: ${nb_reg}/${nb_target} concurrent UEs registered over ONE gNB association in ${nb_secs}s (>=90%) — achieved 5G-core ceiling (AMF/AUSF-bound, not load-generator-bound)"
+                pass "5G native registration burst: ${nb_reg}/${nb_target} concurrent UEs registered over ONE gNB association in ${nb_secs}s (>=90% of requested UEs)"
             elif [ "$nb_reg" -ge 256 ]; then
-                pass "5G native registration burst achieved ceiling ${nb_reg} concurrent UEs in ${nb_secs}s (core/host-bound on this lab VM; the full ${nb_target} is REAL_HW-class)"
+                log "WARNING: ${nb_reg}/${nb_target} registered; partial-target minimum met, not proof of a core/host capacity ceiling. See simulator stages/errors."
+                pass "5G native registration burst: ${nb_reg}/${nb_target} registered in ${nb_secs}s (existing minimum of 256 met; full target not met)"
             else
                 fail "5G native registration burst below target: ${nb_reg}/${nb_target}" \
                      "stages=$(printf '%s' "$nb_json" | jq -c '.stages // {}' 2>/dev/null) errors=$(printf '%s' "$nb_json" | jq -c '.errors // []' 2>/dev/null)"

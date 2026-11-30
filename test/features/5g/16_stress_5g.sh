@@ -114,6 +114,10 @@ run_stress_5g_tests() {
     if [ $_wait -ge 30 ]; then
         log "WARNING: 5GC NFs may not be fully ready after 30s — continuing stress tests"
     fi
+    # The AMF restart above leaves the functional UERANSIM gNB/UE with a stale
+    # association (UERANSIM never re-does NG Setup), which breaks every later
+    # feature that pings through uesimtun0 (e.g. QoS Flow TC-9). Heal it now.
+    log "Pre-stress: $(ensure_functional_ue_5g)"
     capture_container_resource_snapshot "Stress test baseline (5G)"
 
     # ============================================================

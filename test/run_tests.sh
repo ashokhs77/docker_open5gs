@@ -60,6 +60,9 @@ source /opt/test/features/29_interface_evidence.sh
 source /opt/test/features/30_call_merge.sh
 source /opt/test/features/31_sim_algo.sh
 
+# Negative: eNB -> MME S1AP ErrorIndication battery (--bundle all or --feature)
+source /opt/test/features/32_ran_error_indication.sh
+
 # Parse arguments
 FEATURE=""
 TEST_NUM=0
@@ -137,6 +140,8 @@ TRL8_FEATURE_MAP=(
     "charging:run_charging_tests:Charging"
     "li_presence:run_li_presence_tests:LI Readiness"
     "interface_evidence:run_interface_evidence_tests:Interface Evidence"
+    # NEGATIVE; part of --bundle all (own simulated eNBs, restarts nothing), not of trl8/tec.
+    "ran_error_indication:run_ran_error_indication_tests:eNB ErrorIndication handling (negative)"
 )
 
 BUNDLE_TRL8_FEATURES=(
@@ -192,6 +197,7 @@ BUNDLE_ALL_FEATURES=(
     "charging"
     "li_presence"
     "interface_evidence"
+    "ran_error_indication"
 )
 
 show_list() {
@@ -243,6 +249,22 @@ Feature: SIM Algo (--feature sim_algo)   [AUC.algo: Milenage / XOR test algorith
   TC-6:  NAS security works after an XOR attach (TAU)
   TC-7:  AuC SQN advances after an XOR attach
   TC-8:  SQN re-synchronisation (AUTS) with an XOR SIM
+
+Feature: eNB ErrorIndication handling (--feature ran_error_indication; NEGATIVE, in --bundle all)
+  TC-1:  Self-test: all ErrorIndication variants encode/decode
+  TC-2:  Non-UE-associated (no UE IDs)                       -> UE kept   [TS 36.413 8.7.5]
+  TC-3:  Valid UE IDs, radioNetwork/radio-connection-with-ue-lost
+  TC-4:  Valid UE IDs, transport/transport-resource-unavailable
+  TC-5:  Valid UE IDs, nas/normal-release
+  TC-6:  Valid UE IDs, protocol/semantic-error
+  TC-7:  Valid UE IDs, protocol/abstract-syntax-error-falsely-constructed-message
+  TC-8:  Valid UE IDs, misc/unspecified
+  TC-9:  Valid UE IDs, Cause IE omitted
+  TC-10: Unknown MME-UE-S1AP-ID                              -> UE kept
+  TC-11: eNB-UE-S1AP-ID only
+  TC-12: UE's MME-UE-S1AP-ID with a wrong eNB-UE-S1AP-ID
+  TC-13: UE's IDs sent from ANOTHER eNB                      -> UE kept
+  TC-14: MME healthy afterwards (no restart, new S1 Setup accepted)
   TC-9:  IMS AKA registration with an XOR SIM
   TC-10: Call between two XOR SIMs
   TC-11: Calls between an XOR SIM and a Milenage SIM, both directions
@@ -773,6 +795,7 @@ Available features:
   pyhss_api     PyHSS REST negative-input tests (10 TCs)
   attach_churn  Attach/detach lifecycle churn tests (9 TCs)
   regression    Interface health + E2E regression (49 TCs)
+  ran_error_indication  NEGATIVE: eNB->MME S1AP ErrorIndication battery (14 TCs, in --bundle all)
   volte         VoLTE readiness + intra/inter-NIB call tests (9 TCs)
   vilte         ViLTE media/control-plane + intra/inter-NIB call tests (11 TCs)
   eir           PyHSS/EIR provisioning and verification tests (6 TCs)
@@ -1013,7 +1036,7 @@ else
     # Run specific feature
     if ! run_feature_by_key "$FEATURE"; then
         echo "Unknown feature: $FEATURE"
-        echo "Available: epc_health, hss_auc, sim_algo, pdn_session, pyhss_api, attach_churn, regression, volte, vilte, eir, sms, inter_nib, conference, call_merge, fxo_fxs, mobile_ip, cdr, load, mms, stress, bearer_qos, tec, advanced_sip, security, nas_conformance, scas_itsar, diameter_conformance, pfcp_n4, s1ap, ims_ng114, perf_kpi, ha_resilience, oam_fcaps, charging, li_presence, interface_evidence"
+        echo "Available: epc_health, hss_auc, sim_algo, pdn_session, pyhss_api, attach_churn, regression, volte, vilte, eir, sms, inter_nib, conference, call_merge, fxo_fxs, mobile_ip, cdr, load, mms, stress, bearer_qos, tec, advanced_sip, security, nas_conformance, scas_itsar, diameter_conformance, pfcp_n4, s1ap, ims_ng114, perf_kpi, ha_resilience, oam_fcaps, charging, li_presence, interface_evidence, ran_error_indication"
         exit 1
     fi
 fi
