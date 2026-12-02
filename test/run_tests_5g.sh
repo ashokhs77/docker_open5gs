@@ -727,7 +727,9 @@ Feature: N5 AppSession sharing with call waiting (--feature n5_call_waiting_5g)
   TC-4:  Call 2 (call waiting): P-CSCF reuses the UE's AppSession
   TC-5:  End call 1: AppSession kept, voice QoS flow NOT released (Rev54)
   TC-6:  End call 2: AppSession terminated, voice QoS flow released
-  TC-7:  No NF crash or restart
+  TC-7:  Call 3: voice QoS flow and a media session in rtpengine
+  TC-8:  UE loses its IMS PDU session: PCF /terminate -> P-CSCF sends BYE to the far end and deletes the rtpengine session
+  TC-9:  No NF crash or restart
 
 Feature: Video upgrade QoS signalling (--feature video_upgrade_5g; core only)
   TC-1:  Simulator self-test (rule/filter parsing, spec checks)
@@ -739,8 +741,10 @@ Feature: Video upgrade QoS signalling (--feature video_upgrade_5g; core only)
   TC-7:  Upgrade, audio on new ports: audio rule REPLACED, RAN gets video only
   TC-8:  Call end after the upgrade: both QoS flows released
   TC-9:  Repeated audio -> video -> end cycles stay spec-valid
-  TC-10: SMF log has no QoS errors
-  TC-11: No NF crash or restart
+  TC-10: UE deletes voice+video rules in one request (cause #83): both released, session kept [TS 24.501 6.4.2]
+  TC-11: Rejected UE request (delete default rule): REJECT sent, PDU session still works
+  TC-12: SMF log has no QoS errors
+  TC-13: No NF crash or restart
 
 Feature: PFCP peer loss (--feature pfcp_peer_loss_5g; NEGATIVE; pauses the internet UPF)
   TC-1:  UE registered with an internet PDU session
@@ -834,8 +838,8 @@ Robustness / negative and eUPF (part of --bundle all):
   nas_negative_5g         NAS/5GSM negatives: unknown DNN/slice, PSI 0, bad MAC, plain NAS, replay (9 TCs)
   ng_reset_5g             NG Reset (partial / all) and SCTP ABORT from the gNB (10 TCs)
   sip_race_5g             SIP races: INVITE retransmissions, CANCEL races, re-INVITE glare, late ACK (6 TCs)
-  n5_call_waiting_5g      Two parallel calls share one N5 AppSession; ending one keeps the QoS flow (7 TCs)
-  video_upgrade_5g        Audio->video upgrade: QoS rule/flow ops, filter IDs, RAN flows per spec (11 TCs)
+  n5_call_waiting_5g      Two parallel calls share one N5 AppSession; ending one keeps the QoS flow; PDU-session loss frees the call media (9 TCs)
+  video_upgrade_5g        Audio->video upgrade: QoS rule/flow ops, filter IDs, RAN flows, UE-requested deletes per spec (13 TCs)
   pfcp_peer_loss_5g       UPF/eUPF PFCP loss: detection, clean reject, recovery (7 TCs) (pauses a UPF)
   eupf_5g                 eUPF data plane + UL/DL TCP/UDP throughput (14 TCs) (skips without eUPF)
 

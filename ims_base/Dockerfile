@@ -58,6 +58,16 @@ RUN mkdir -p /usr/local/src/ && cd /usr/local/src/ && \
 	git fetch --depth 1 origin a3a2f9a83cb1fdf421b4d757fb63417afeeee9ad && \
 	git checkout FETCH_HEAD
 
+# nghttp2 module from upstream Kamailio (same 6.2.0-dev1 core as the fork). The fork's module is
+# TLS-only: with no tls key/cert configured it resets every connection, so the PCF's N5 notifications
+# (Npcf_PolicyAuthorization_Notify /terminate, sent as http:// via the SCP) never reached the P-CSCF.
+# Upstream bcfe1d15 serves cleartext HTTP/2 (h2c, prior knowledge) when no key is set; 2397e1ee stops
+# the duplicate default 204 after the script replied; a081e879 rejects a second reply.
+RUN cd /usr/local/src/kamailio && \
+	git fetch --depth 1 https://github.com/kamailio/kamailio 782a605a24df46083c6d1eb03d9cee96a96b1cc1 && \
+	git checkout FETCH_HEAD -- src/modules/nghttp2 && \
+	grep -q "serving cleartext HTTP/2 (h2c)" src/modules/nghttp2/nghttp2_server.c
+
 # Build and Install Kamailio
 RUN cd /usr/local/src/kamailio && make cfg
 RUN if [ "$LICENSE" = "ON" ]; then \

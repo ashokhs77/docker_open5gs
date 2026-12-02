@@ -82,7 +82,7 @@ RUN ldconfig
 # cache and builder layers small.
 RUN git init open5gs && cd open5gs && \
     git remote add origin https://github.com/ashokhs77/open5gs && \
-    git fetch --depth 1 origin 13e39298a170087033a3a5f12539eb58dd27301a && \
+    git fetch --depth 1 origin 351e68c09e6e31f5af7a0f004a747620566cadb9 && \
     git checkout FETCH_HEAD && \
     git submodule update --init --recursive --depth 1 && \
     if [ "$LICENSE" = "OFF" ]; then \

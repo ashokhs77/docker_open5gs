@@ -29,8 +29,16 @@
 #   TC-7:  Upgrade with audio on new ports: audio rule REPLACED, RAN gets video only
 #   TC-8:  Call end after the upgrade: both QoS flows released
 #   TC-9:  Repeated audio -> video -> end cycles stay spec-valid
-#   TC-10: SMF log has no QoS errors
-#   TC-11: No NF crash or restart
+#   TC-10: UE deletes voice and video rules in one request (5GSM cause #83):
+#          both flows released with the UE's PTI, PDU session kept
+#   TC-11: Rejected UE request (delete the default rule): REJECT, session still works
+#   TC-12: SMF log has no QoS errors
+#   TC-13: No NF crash or restart
+#
+# TC-10/11 replay the 30 Nov 2026 field fault: a UE that missed an end-of-call
+# delete asked to delete rules 2 and 3 when the next call re-created them; the
+# SMF rejected it (#96) and cleared the PDU session internally (404 afterwards,
+# IMS lost).
 
 set +e
 
@@ -52,11 +60,11 @@ run_video_upgrade_5g_tests() {
         container_is_running "$c" || missing="$missing $c"
     done
     if [ -n "$missing" ]; then
-        for n in $(seq 2 11); do should_run_test "$n" && { _TEST_NUM=$n; skip "Video upgrade" "container(s) not running:${missing}"; }; done
+        for n in $(seq 2 13); do should_run_test "$n" && { _TEST_NUM=$n; skip "Video upgrade" "container(s) not running:${missing}"; }; done
         end_feature; return
     fi
     local live=false
-    for n in $(seq 2 11); do should_run_test "$n" && live=true; done
+    for n in $(seq 2 13); do should_run_test "$n" && live=true; done
     $live || { end_feature; return; }
 
     snap=$(rb_snapshot amf smf upf pcf)
@@ -66,11 +74,11 @@ run_video_upgrade_5g_tests() {
     append_report_block "Video upgrade result (JSON)" "$js"
     if ! printf '%s' "$js" | jq -e '.steps' >/dev/null 2>&1; then
         rb_fail_range "Run by hand: python3 -m ue_sim.video_upgrade_5g --amf-ip $AMF_IP --pcf-ip ${PCF_IP:-172.22.1.27} -v" \
-            2 3 4 5 6 7 8 9 10
+            2 3 4 5 6 7 8 9 10 11 12
     else
-        # TC-2..TC-10 = simulator steps 1..9
-        rb_run_steps "$js" 2 10 1
+        # TC-2..TC-12 = simulator steps 1..11
+        rb_run_steps "$js" 2 12 1
     fi
-    rb_health_tc 11 "$snap"
+    rb_health_tc 13 "$snap"
     end_feature
 }

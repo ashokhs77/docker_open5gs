@@ -41,6 +41,15 @@ done
 # Sleep until permissions are set
 sleep 10;
 
+# Wait (at most 120 s) for the HSS Diameter port, so the first connection to it does not
+# fail with "Connection refused" while PyHSS is still starting.
+if [ -n "${PYHSS_IP}" ]; then
+	for i in $(seq 1 60); do
+		(echo > /dev/tcp/${PYHSS_IP}/${PYHSS_BIND_PORT:-3868}) 2>/dev/null && break
+		sleep 2
+	done
+fi
+
 # Create ICSCF database, populate tables and grant privileges
 if [[ -z "`mysql -u root -h ${MYSQL_IP} -qfsBe "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='icscf'" 2>&1`" ]];
 then

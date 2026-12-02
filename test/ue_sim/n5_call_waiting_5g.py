@@ -21,6 +21,12 @@ Steps:
   4 call 2 (call waiting): P-CSCF reuses the UE's AppSession (PATCH, no 2nd create)
   5 end call 1: AppSession kept, voice QoS flow NOT released
   6 end call 2: AppSession terminated, voice QoS flow released
+  7 call 3: up with a voice QoS flow and a media session in rtpengine
+  8 the UE releases its IMS PDU session (as on re-attach / radio loss, no BYE):
+    the PCF sends /terminate (PDU_SESSION_TERMINATION) and the P-CSCF ends the
+    call (BYE to the far end, TS 24.229 5.2.8) and deletes its rtpengine session
+    (ViNR_01, 2026-12-01: media kept streaming to the dead UE address and the far
+    end stayed in the call because nobody released it)
 
 CLI:
     python3 -m ue_sim.n5_call_waiting_5g --json
@@ -41,7 +47,9 @@ from typing import Any, Dict, List, Optional
 from . import keys5g
 from . import ngap_client as ngap
 from . import provisioner
-from .bearer_cycle_5g import BearerUE, REPLY_STANDARD
+from .bearer_cycle_5g import (BearerUE, REPLY_STANDARD, PC_PDU_SESSION_RESOURCE_RELEASE,
+                              build_ul_nas_transport)
+from .core_robustness_5g import answer_release
 from .milenage import Milenage
 from .sip_client import SIPClient
 from .ue5g_simulator import LOAD_AMF, LOAD_IMSI_PREFIX, LOAD_K, LOAD_OPC
@@ -127,6 +135,68 @@ def _pcscf_log(since: float, container: str = "pcscf") -> str:
     r = subprocess.run(["docker", "logs", "--since", f"{since:.3f}", container],
                        capture_output=True, text=True, timeout=20)
     return _ANSI.sub("", (r.stdout or "") + (r.stderr or ""))
+
+
+def _terminate_diag(log: str, container: str = "pcscf") -> str:
+    """Why the P-CSCF did not log "PCF terminated AppSession ... of UE": no
+    /terminate request, no UE found for its AppSession, or an old config."""
+    m = re.search(r"N5: PCF terminated AppSession (\S+) \(([^)]*)\) - no UE known for it", log)
+    if m:
+        return (f"/terminate for AppSession {m.group(1)} ({m.group(2)}) arrived, but no UE is mapped to "
+                "that AppSession (ue_ip_to_*_app_session_map)")
+    if "N5: termination request without an AppSession" in log:
+        return "/terminate arrived without a usable resUri"
+    got = "url: /terminate" in log
+    try:
+        r = subprocess.run(["docker", "exec", container, "grep", "-c", "route[N5_TERMINATE_NOTIFY]",
+                            "/etc/kamailio_pcscf/kamailio_pcscf.cfg"], capture_output=True, text=True, timeout=15)
+        has_route = (r.stdout or "").strip() not in ("", "0")
+    except Exception:
+        has_route = None
+    if has_route is False:
+        return ("the running P-CSCF config has no route N5_TERMINATE_NOTIFY (copy the new "
+                "pcscf/kamailio_pcscf.cfg and route/*.cfg, then restart the pcscf container)")
+    if got:
+        return "/terminate arrived but route N5_TERMINATE_NOTIFY logged nothing"
+    return ("no /terminate request reached the P-CSCF (check the PCF log for the "
+            "Npcf_PolicyAuthorization_Notify towards the AF notifUri)")
+
+
+def rtpengine_sessions(container: str = "rtpengine", cli_port: int = 9901) -> Optional[str]:
+    """Text of rtpengine's "list sessions all", or None if it cannot be read."""
+    try:
+        r = subprocess.run(["docker", "exec", container, "rtpengine-ctl", "-port", str(cli_port),
+                            "list", "sessions", "all"], capture_output=True, text=True, timeout=15)
+    except Exception as e:
+        logger.debug("rtpengine-ctl: %s", e)
+        return None
+    if r.returncode != 0 and not r.stdout:
+        return None
+    return r.stdout
+
+
+def fs_conference_count(room: str, container: str = "freeswitch") -> Optional[int]:
+    """Members in a FreeSWITCH conference room (0 if the room no longer exists),
+    or None if fs_cli cannot be run."""
+    try:
+        r = subprocess.run(["docker", "exec", container, "/usr/local/freeswitch/bin/fs_cli", "-x",
+                            f"conference {room} list count"], capture_output=True, text=True, timeout=15)
+    except Exception as e:
+        logger.debug("fs_cli: %s", e)
+        return None
+    text = (r.stdout or "").strip()
+    if not text and r.returncode != 0:
+        return None
+    if "not found" in text.lower():
+        return 0
+    m = re.search(r"\d+", text)
+    return int(m.group(0)) if m else None
+
+
+def build_pdu_session_release_request(psi: int, pti: int, cause: int = 36) -> bytes:
+    """UE-requested PDU SESSION RELEASE REQUEST (TS 24.501 8.3.12), cause #36
+    regular deactivation."""
+    return bytes([0x2E, psi & 0xFF, pti & 0xFF, 0xD1, 0x59, cause & 0xFF])
 
 
 def _step(results, num, name, status, detail):
@@ -287,6 +357,89 @@ def run(amf_ip: str, *, amf_port: int = ngap.AMF_N2_PORT_DEFAULT, base: int = 96
             _step(results, 6, name, "fail",
                   f"QFI {voice_qfi} not released in {timeout:.0f}s after the last call (AppSession leaked; "
                   f"P-CSCF terminate={'yes' if term else 'no'})")
+
+        # 7 ----------------------------------------------------------------
+        name7 = "Call 3: voice QoS flow and a media session in rtpengine"
+        t7 = time.time()
+        d3 = sip.establish_call_dialog(rooms[0])
+        if not d3:
+            _step(results, 7, name7, "fail", f"call to {rooms[0]} not established: {sip._last_error}")
+            return out
+        dialogs.append(d3)
+        ci3 = d3["call_id"]
+        add3 = rec.wait(t7, "add", timeout)
+        sessions = rtpengine_sessions()
+        if not add3:
+            _step(results, 7, name7, "fail", f"call 3 up, but no QoS-flow add in {timeout:.0f}s")
+            return out
+        if sessions is not None and ci3 not in sessions:
+            _step(results, 7, name7, "fail",
+                  f"rtpengine lists no session for Call-ID {ci3} (P-CSCF did not anchor the media?)")
+            return out
+        _step(results, 7, name7, "pass",
+              f"call to room {rooms[0]} up, QFI {add3['add'][0][0]}; rtpengine "
+              + ("session present" if sessions is not None else "not queryable (rtpengine-ctl unavailable)")
+              + f" for Call-ID {ci3}")
+
+        # 8 ----------------------------------------------------------------
+        name8 = ("UE loses its IMS PDU session (no BYE): on the PCF's /terminate the P-CSCF "
+                 "ends the call towards the far end and deletes its rtpengine session")
+        members_before = fs_conference_count(rooms[0])
+        rec.stop()                       # this step reads the UE's PDUs itself
+        t8 = time.time()
+        ue._pti = (getattr(ue, "_pti", 0) % 254) + 1
+        ue.send_nas(build_ul_nas_transport(build_pdu_session_release_request(2, ue._pti), 2))
+        released = []
+        end = time.time() + timeout
+        while time.time() < end and not released:
+            pdu = ue.next_pdu(max(0.2, end - time.time()), (PC_PDU_SESSION_RESOURCE_RELEASE,))
+            if pdu is None:
+                break
+            released = answer_release(ue, pdu)
+        up.stop()                        # the UE address is gone with the PDU session
+        up = None
+        dialogs.remove(d3)               # no BYE: that is the point of this step
+        deleted = False
+        log8 = ""
+        end = time.time() + timeout
+        while time.time() < end and not deleted:
+            time.sleep(0.5)
+            log8 = _pcscf_log(t8 - 0.5)
+            deleted = f"deleted rtpengine session of call {ci3}" in log8
+        ended = f"ended dialog of call {ci3}" in log8
+        members_after = fs_conference_count(rooms[0])
+        end = time.time() + timeout
+        while (members_after or 0) > 0 and members_before and time.time() < end:
+            time.sleep(0.5)
+            members_after = fs_conference_count(rooms[0])
+            ended = ended or f"ended dialog of call {ci3}" in _pcscf_log(t8 - 0.5)
+        terminated = re.search(r"N5: PCF terminated AppSession \S+ of UE " + re.escape(ue_ip), log8)
+        sessions = rtpengine_sessions()
+        still = sessions is not None and ci3 in sessions
+        errs = []
+        if not released:
+            errs.append("core did not release PDU session 2 (no PDUSessionResourceReleaseCommand)")
+        if not terminated:
+            errs.append("P-CSCF logged no PCF termination for the UE: " + _terminate_diag(log8))
+        if not ended:
+            errs.append(f"P-CSCF did not end the dialog of Call-ID {ci3} (no BYE to the far end)")
+        if members_before and (members_after or 0) > 0:
+            errs.append(f"far end still in the call: conference {rooms[0]} has {members_after} member(s) "
+                        f"(was {members_before})")
+        if not deleted:
+            errs.append(f"P-CSCF did not delete the rtpengine session of Call-ID {ci3}")
+        if still:
+            errs.append(f"rtpengine still has the session of Call-ID {ci3}: its media keeps streaming "
+                        "to the dead UE address")
+        if errs:
+            _step(results, 8, name8, "fail", "; ".join(errs))
+        else:
+            _step(results, 8, name8, "pass",
+                  f"PDU session {released} released; P-CSCF ended the dialog (BYE) and deleted the "
+                  f"rtpengine session of {ci3}"
+                  + (f"; conference {rooms[0]} members {members_before} -> {members_after}"
+                     if members_before is not None else "")
+                  + ("; rtpengine no longer lists it" if sessions is not None else ""))
         out["ok"] = all(x["status"] == "pass" for x in results)
         return out
     except Exception as e:

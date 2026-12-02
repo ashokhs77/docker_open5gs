@@ -34,7 +34,18 @@ Steps:
     video created, RAN gets only the video flow
   7 Call end: both flows released
   8 Repeated audio+upgrade+end cycles stay valid (no ID clash or overflow)
-  9 SMF log for the test UE has no QoS errors
+  9 Voice+video call, then the UE asks to delete BOTH rules in one PDU SESSION
+    MODIFICATION REQUEST (5GSM cause #83, TS 24.501 6.3.2.4 / 6.4.2): both
+    flows released with the UE's PTI, PDU session kept
+ 10 A request the SMF must reject (delete the default rule) gets PDU SESSION
+    MODIFICATION REJECT and the PDU session still works (next call gets QoS)
+ 11 SMF log for the test UE has no QoS errors
+
+Field fault behind 9/10 (30 Nov 2026, disaggregated gNB): a UE lost the radio
+before an end-of-call delete reached it, then asked to delete rules 2 and 3
+when the next call re-created them. The SMF accepted only one QoS flow per UE
+request, rejected it (#96) and cleared the PDU session internally (no PFCP,
+AMF or UE notice): every later request got 404 and the UE lost IMS.
 
 CLI:
     python3 -m ue_sim.video_upgrade_5g --json
@@ -54,8 +65,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import keys5g
 from . import ngap_client as ngap
-from .bearer_cycle_5g import (BearerUE, REPLY_STANDARD, n5_body, n5_create,
-                              n5_delete, parse_qos_rules)
+from .bearer_cycle_5g import (BearerUE, REPLY_STANDARD, SM_MODIFICATION_REJECT,
+                              build_pdu_session_modification_request,
+                              build_ul_nas_transport, n5_body, n5_create,
+                              n5_delete, parse_dl_nas, parse_qos_rules)
 from .ue5g_simulator import LOAD_AMF, LOAD_IMSI_PREFIX, LOAD_K, LOAD_OPC
 
 logger = logging.getLogger(__name__)
@@ -422,15 +435,104 @@ def run(amf_ip: str, pcf_ip: str, *, amf_port: int = ngap.AMF_N2_PORT_DEFAULT,
             _step(results, 8, name8, "pass", f"all cycles spec-valid; packet filter IDs used {used}")
 
         # 9 ----------------------------------------------------------------
+        name9 = ("UE deletes voice and video rules in one request (cause #83): "
+                 "both flows released, session kept")
+        nres = len(results)
+        a = audio_call(90, "audio", 49900)
+        v = upgrade(90, "upgrade", 49900, a, audio_moved=False) if a else None
+        bad = [x for x in results[nres:] if x["status"] == "fail"]
+        del results[nres:]
+        if v is None:
+            _step(results, 9, name9, "fail",
+                  f"call setup: {bad[0]['name']}: {bad[0]['detail']}" if bad else "call setup failed")
+            return out
+        ue._pti = (ue._pti % 254) + 1
+        req_pti = ue._pti
+        ue.other_pdus.clear()
+        ue.send_nas(build_ul_nas_transport(build_pdu_session_modification_request(
+            psi, req_pti, [a, v], cause=83), psi))
+        mods = _collect(ue, psi, timeout)
+        record("9", mods)
+        errs = model.check_and_apply(mods)
+        released = {f["qfi"] for m in mods for f in m.get("release", [])}
+        adds = [f["qfi"] for m in mods for f in m.get("add", [])]
+        rules = {r["id"]: r["op"] for m in mods for r in m.get("nas_rules", [])}
+        if not mods:
+            errs.append("no PDU Session Modification for the UE's request "
+                        f"(got {ue.other_pdus or 'nothing'}; a reject or 404 means the SMF did not "
+                        "accept a two-rule delete)")
+        else:
+            if released != {a, v}:
+                errs.append(f"RAN released QFI {sorted(released)}, expected {sorted({a, v})}")
+            if adds:
+                errs.append(f"QFI {adds} added on a delete request")
+            if rules.get(a) != "delete" or rules.get(v) != "delete":
+                errs.append(f"NAS rules {rules}, expected rules {a} and {v} deleted")
+            ptis = {m.get("nas_pti") for m in mods}
+            if ptis != {req_pti}:
+                errs.append(f"command PTI {sorted(p for p in ptis if p is not None)}, expected the "
+                            f"request's PTI {req_pti} (TS 24.501 6.2.1)")
+            if model.rules:
+                errs.append(f"rule(s) {sorted(model.rules)} left in the UE")
+        st = n5_delete(pcf_base, location)
+        location = ""
+        late = _collect(ue, psi, 3.0, settle=1.0)
+        record("9", late)
+        errs += model.check_and_apply(late)
+        if st not in ("200", "204"):
+            errs.append(f"PCF answered HTTP {st} to N5 delete after the UE's delete")
+        if errs:
+            _step(results, 9, name9, "fail", "; ".join(errs) + f" -- {_describe(mods + late)}")
+        else:
+            _step(results, 9, name9, "pass",
+                  f"QFI {sorted(released)} released, rules {sorted(rules)} deleted, PTI {req_pti} "
+                  f"-- {_describe(mods)}")
+
+        # 10 ---------------------------------------------------------------
+        name10 = "Rejected UE request (delete the default rule) keeps the PDU session"
+        ue._pti = (ue._pti % 254) + 1
+        req_pti = ue._pti
+        ue.other_pdus.clear()
+        ue.send_nas(build_ul_nas_transport(build_pdu_session_modification_request(
+            psi, req_pti, [1], cause=83), psi))
+        rej = None
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and rej is None:
+            pdu = ue.next_pdu(max(0.2, end - time.monotonic()), (ngap.PC_DOWNLINK_NAS_TRANSPORT,))
+            if pdu is None:
+                break
+            nas = parse_dl_nas(pdu.get("nas_pdu") or b"")
+            if nas.get("sm_type"):
+                rej = nas
+        errs = []
+        if rej is None:
+            errs.append(f"no 5GSM answer to the request (got {ue.other_pdus or 'nothing'})")
+        elif rej.get("sm_type") != SM_MODIFICATION_REJECT:
+            errs.append(f"expected PDU SESSION MODIFICATION REJECT, got 5GSM type 0x{rej['sm_type']:02x}")
+        nres = len(results)
+        a = audio_call(100, "audio after reject", 50100)
+        ok_end = a is not None and call_end(100, "end", {a})
+        bad = [x for x in results[nres:] if x["status"] == "fail"]
+        del results[nres:]
+        if a is None or not ok_end:
+            errs.append("session no longer usable after the reject: "
+                        + (f"{bad[0]['name']}: {bad[0]['detail']}" if bad else "call failed"))
+        if errs:
+            _step(results, 10, name10, "fail", "; ".join(errs))
+        else:
+            _step(results, 10, name10, "pass",
+                  f"reject cause #{rej.get('sm_cause')} (PTI {rej.get('pti')}); next call got voice QFI {a}")
+
+        # 11 ---------------------------------------------------------------
         log = _smf_log(t_start - 1)
         bad = [l for l in log.splitlines()
                if re.search(r"Overflow: PacketFilter|Invalid flags|No QoS rule to encode|"
                             r"No QoS flow description to encode|State machine exception", l)]
         replaced = len(re.findall(r"replacing packet filters", log))
         if bad:
-            _step(results, 9, "SMF log has no QoS errors", "fail", " | ".join(bad[:3]))
+            _step(results, 11, "SMF log has no QoS errors", "fail", " | ".join(bad[:3]))
         else:
-            _step(results, 9, "SMF log has no QoS errors", "pass",
+            _step(results, 11, "SMF log has no QoS errors", "pass",
                   f"no overflow / invalid-flag / encode errors; 'replacing packet filters' logged {replaced}x")
         out["ok"] = all(x["status"] == "pass" for x in results)
         return out
@@ -496,6 +598,13 @@ def self_test() -> int:
                              "nas_flows": [{"qfi": 2, "op": "delete"}, {"qfi": 3, "op": "delete"}]}])
     if e1 or e2 or e3 or m.rules or m.flows:
         print("model flagged a correct sequence:", e1, e2, e3, m.rules, m.flows)
+        ok = False
+    req = build_pdu_session_modification_request(6, 7, [2, 3], cause=83)
+    want = bytes([0x2E, 6, 7, 0xC9, 0x59, 83, 0x7A, 0x00, 0x08,
+                  2, 0x00, 0x01, 0x40, 3, 0x00, 0x01, 0x40])
+    dec = parse_qos_rules(req[9:])
+    if req != want or [(x["id"], x["op"]) for x in dec] != [(2, "delete"), (3, "delete")]:
+        print("modification request encoding FAILED:", req.hex(), dec)
         ok = False
     print("self-test PASSED: rule/filter parsing and spec checks (field fault flagged, correct sequence clean)"
           if ok else "self-test FAILED")

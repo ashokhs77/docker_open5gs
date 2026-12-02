@@ -71,6 +71,8 @@ EPD_5GSM = 0x2E
 SM_ESTABLISHMENT_REQUEST = 0xC1
 SM_ESTABLISHMENT_ACCEPT = 0xC2
 SM_ESTABLISHMENT_REJECT = 0xC3
+SM_MODIFICATION_REQUEST = 0xC9
+SM_MODIFICATION_REJECT = 0xCA
 SM_MODIFICATION_COMMAND = 0xCB
 SM_MODIFICATION_COMPLETE = 0xCC
 SM_RELEASE_COMMAND = 0xD3
@@ -303,6 +305,19 @@ def build_pdu_session_modification_complete(psi: int, pti: int) -> bytes:
     return bytes([EPD_5GSM, psi & 0xFF, pti & 0xFF, SM_MODIFICATION_COMPLETE])
 
 
+def build_pdu_session_modification_request(psi: int, pti: int, delete_rule_ids: List[int],
+                                           cause: Optional[int] = None) -> bytes:
+    """UE-requested PDU SESSION MODIFICATION REQUEST deleting QoS rules
+    (TS 24.501 8.3.7): optional 5GSM cause (IEI 0x59) and Requested QoS rules
+    (IEI 0x7A, TLV-E), one "delete existing QoS rule" entry per ID (9.11.4.13:
+    rule ID, length 1, operation code 2 / no packet filters)."""
+    out = bytes([EPD_5GSM, psi & 0xFF, pti & 0xFF, SM_MODIFICATION_REQUEST])
+    if cause is not None:
+        out += bytes([0x59, cause & 0xFF])
+    rules = b"".join(bytes([rid & 0xFF, 0x00, 0x01, 0x40]) for rid in delete_rule_ids)
+    return out + bytes([0x7A]) + len(rules).to_bytes(2, "big") + rules
+
+
 def build_deregistration_request(suci: bytes, ngksi: int = 0) -> bytes:
     """UE-originating de-registration, switch-off, 3GPP access (TS 24.501 8.2.12)."""
     out = bytes([nas5g.EPD_5GMM, 0x00, nas5g.MT_DEREGISTRATION_REQ_UE,
@@ -432,7 +447,8 @@ def parse_dl_nas(raw: bytes) -> Dict[str, Any]:
         ies = _scan_optional_ies(body)
         out["rules"] = parse_qos_rules(ies.get(0x7A, b""))
         out["flows"] = parse_qos_flow_descriptions(ies.get(0x79, b""))
-    elif sm[3] in (SM_ESTABLISHMENT_REJECT, SM_RELEASE_COMMAND) and body:
+    elif sm[3] in (SM_ESTABLISHMENT_REJECT, SM_RELEASE_COMMAND,
+                   SM_MODIFICATION_REJECT) and body:
         out["sm_cause"] = body[0]
     return out
 
@@ -556,7 +572,8 @@ class BearerUE(UE5G):
                 build_pdu_session_modification_complete(psi, nas.get("pti", 0)), psi))
         return {"add": item["add"], "release": item["release"],
                 "nas_rules": nas.get("rules", []), "nas_flows": nas.get("flows", []),
-                "nas_sm_type": nas.get("sm_type"), "replied_listing": listed}
+                "nas_sm_type": nas.get("sm_type"), "nas_pti": nas.get("pti"),
+                "replied_listing": listed}
 
     def deregister(self, timeout: float = 3.0):
         try:
